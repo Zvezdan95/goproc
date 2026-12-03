@@ -1,14 +1,25 @@
 package gormproc
 
 import (
+	"cmp"
+	"crypto/md5"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"math/bits"
+	mathrand "math/rand/v2"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 )
@@ -310,7 +321,7 @@ func JSONArrayAppend(jsonStr, path string, val interface{}) string {
 		return jsonStr
 	}
 	if arr, ok := root.([]interface{}); ok {
-		arr = append(arr, val)
+		arr = append(arr, normalizeJSONInputValue(val))
 		b, _ := json.Marshal(arr)
 		return string(b)
 	}
@@ -446,6 +457,56 @@ func FromJsonInt64Optional(jsonStr, path string) *int64 {
 		return nil
 	}
 	v := FromJsonInt64(jsonStr, path)
+	return &v
+}
+
+// FromJsonObject polyfill extracts a JSON object string from a JSON document.
+func FromJsonObject(jsonStr, path string) string {
+	val := extractJSONPath(jsonStr, path)
+	if val == nil {
+		return "{}"
+	}
+	b, err := json.Marshal(val)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// FromJsonUint64 polyfill extracts a uint64 value from a JSON document.
+func FromJsonUint64(jsonStr, path string) uint64 {
+	val := extractJSONPath(jsonStr, path)
+	if val == nil {
+		return 0
+	}
+	switch v := val.(type) {
+	case float64:
+		if v < 0 {
+			return 0
+		}
+		return uint64(v)
+	case uint64:
+		return v
+	case int64:
+		if v < 0 {
+			return 0
+		}
+		return uint64(v)
+	case string:
+		n, _ := strconv.ParseUint(v, 10, 64)
+		return n
+	default:
+		return 0
+	}
+}
+
+// FromJsonUint64Optional polyfill extracts an optional uint64 pointer from a JSON document.
+func FromJsonUint64Optional(jsonStr, path string) *uint64 {
+	val := extractJSONPath(jsonStr, path)
+	if val == nil {
+		return nil
+	}
+	v := FromJsonUint64(jsonStr, path)
 	return &v
 }
 
@@ -816,4 +877,1097 @@ func assignSQLValue(dst reflect.Value, src interface{}) error {
 		return fmt.Errorf("gormproc: cannot scan %T into %s", src, dst.Type())
 	}
 }
+
+// ============================================================================
+// 1. JSON Built-in Functions
+// ============================================================================
+
+func normalizeJSONInputValue(v interface{}) interface{} {
+	if s, ok := v.(string); ok {
+		trimmed := strings.TrimSpace(s)
+		if (strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}")) ||
+			(strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) {
+			var parsed interface{}
+			if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+				return parsed
+			}
+		}
+	}
+	return v
+}
+
+// JSONObject is the Go polyfill for MySQL JSON_OBJECT / Postgres jsonb_build_object(...)::text.
+func JSONObject(keyValPairs ...interface{}) string {
+	m := make(map[string]interface{}, len(keyValPairs)/2)
+	for i := 0; i+1 < len(keyValPairs); i += 2 {
+		key := fmt.Sprint(keyValPairs[i])
+		m[key] = normalizeJSONInputValue(keyValPairs[i+1])
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// JSONArray is the Go polyfill for MySQL JSON_ARRAY / Postgres jsonb_build_array(...)::text.
+func JSONArray(vals ...interface{}) string {
+	if len(vals) == 0 {
+		return "[]"
+	}
+	arr := make([]interface{}, len(vals))
+	for i, v := range vals {
+		arr[i] = normalizeJSONInputValue(v)
+	}
+	b, err := json.Marshal(arr)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func mutateJSONAtTokens(node interface{}, tokens []pathToken, val interface{}, mode string) interface{} {
+	if len(tokens) == 0 {
+		return val
+	}
+	t := tokens[0]
+	rest := tokens[1:]
+	if t.isIndex {
+		arr, ok := node.([]interface{})
+		if !ok {
+			return node
+		}
+		if len(rest) == 0 {
+			switch mode {
+			case "set":
+				if t.index >= 0 && t.index < len(arr) {
+					arr[t.index] = val
+				} else if t.index >= len(arr) {
+					arr = append(arr, val)
+				}
+			case "insert":
+				if t.index >= len(arr) {
+					arr = append(arr, val)
+				}
+			case "replace":
+				if t.index >= 0 && t.index < len(arr) {
+					arr[t.index] = val
+				}
+			case "remove":
+				if t.index >= 0 && t.index < len(arr) {
+					arr = append(arr[:t.index], arr[t.index+1:]...)
+				}
+			}
+			return arr
+		}
+		if t.index >= 0 && t.index < len(arr) {
+			arr[t.index] = mutateJSONAtTokens(arr[t.index], rest, val, mode)
+		}
+		return arr
+	}
+
+	m, ok := node.(map[string]interface{})
+	if !ok {
+		if mode == "set" || mode == "insert" {
+			m = make(map[string]interface{})
+		} else {
+			return node
+		}
+	}
+	_, exists := m[t.key]
+	if len(rest) == 0 {
+		switch mode {
+		case "set":
+			m[t.key] = val
+		case "insert":
+			if !exists {
+				m[t.key] = val
+			}
+		case "replace":
+			if exists {
+				m[t.key] = val
+			}
+		case "remove":
+			delete(m, t.key)
+		}
+		return m
+	}
+	if !exists {
+		if mode == "set" || mode == "insert" {
+			if rest[0].isIndex {
+				m[t.key] = []interface{}{}
+			} else {
+				m[t.key] = make(map[string]interface{})
+			}
+		} else {
+			return m
+		}
+	}
+	m[t.key] = mutateJSONAtTokens(m[t.key], rest, val, mode)
+	return m
+}
+
+func applyJSONPathValPairs(doc string, mode string, pathValPairs ...interface{}) string {
+	var root interface{}
+	if err := json.Unmarshal([]byte(doc), &root); err != nil {
+		return doc
+	}
+	for i := 0; i+1 < len(pathValPairs); i += 2 {
+		path := fmt.Sprint(pathValPairs[i])
+		val := normalizeJSONInputValue(pathValPairs[i+1])
+		tokens := parseJSONPath(path)
+		root = mutateJSONAtTokens(root, tokens, val, mode)
+	}
+	b, err := json.Marshal(root)
+	if err != nil {
+		return doc
+	}
+	return string(b)
+}
+
+// JSONSet is the Go polyfill for MySQL JSON_SET / Postgres jsonb_set(..., true)::text.
+func JSONSet(doc string, pathValPairs ...interface{}) string {
+	return applyJSONPathValPairs(doc, "set", pathValPairs...)
+}
+
+// JSONInsert is the Go polyfill for MySQL JSON_INSERT / Postgres jsonb_set(..., true)::text.
+func JSONInsert(doc string, pathValPairs ...interface{}) string {
+	return applyJSONPathValPairs(doc, "insert", pathValPairs...)
+}
+
+// JSONReplace is the Go polyfill for MySQL JSON_REPLACE / Postgres jsonb_set(..., false)::text.
+func JSONReplace(doc string, pathValPairs ...interface{}) string {
+	return applyJSONPathValPairs(doc, "replace", pathValPairs...)
+}
+
+// JSONRemove is the Go polyfill for MySQL JSON_REMOVE / Postgres ((doc)::jsonb #- ...)::text.
+func JSONRemove(doc string, paths ...string) string {
+	var root interface{}
+	if err := json.Unmarshal([]byte(doc), &root); err != nil {
+		return doc
+	}
+	for _, p := range paths {
+		tokens := parseJSONPath(p)
+		root = mutateJSONAtTokens(root, tokens, nil, "remove")
+	}
+	b, err := json.Marshal(root)
+	if err != nil {
+		return doc
+	}
+	return string(b)
+}
+
+func jsonValueContains(targetVal, candVal interface{}) bool {
+	switch tv := targetVal.(type) {
+	case map[string]interface{}:
+		cm, ok := candVal.(map[string]interface{})
+		if !ok {
+			return false
+		}
+		for k, cv := range cm {
+			subT, exists := tv[k]
+			if !exists || !jsonValueContains(subT, cv) {
+				return false
+			}
+		}
+		return true
+	case []interface{}:
+		if ca, ok := candVal.([]interface{}); ok {
+			for _, cElem := range ca {
+				if !jsonValueContains(tv, cElem) {
+					return false
+				}
+			}
+			return true
+		}
+		for _, tElem := range tv {
+			if jsonValueContains(tElem, candVal) {
+				return true
+			}
+		}
+		return false
+	default:
+		return reflect.DeepEqual(targetVal, candVal)
+	}
+}
+
+// JSONContains is the Go polyfill for MySQL JSON_CONTAINS / Postgres ((target)::jsonb @> (candidate)::jsonb).
+func JSONContains(target, candidate string, path ...string) bool {
+	p := "$"
+	if len(path) > 0 && path[0] != "" {
+		p = path[0]
+	}
+	targetVal := extractJSONPath(target, p)
+	if targetVal == nil && strings.TrimSpace(target) != "null" {
+		return false
+	}
+	var candVal interface{}
+	if err := json.Unmarshal([]byte(candidate), &candVal); err != nil {
+		return false
+	}
+	return jsonValueContains(targetVal, candVal)
+}
+
+func jsonPathExists(doc, path string) bool {
+	if strings.TrimSpace(doc) == "" {
+		return false
+	}
+	var current interface{}
+	if err := json.Unmarshal([]byte(doc), &current); err != nil {
+		return false
+	}
+	tokens := parseJSONPath(path)
+	for _, t := range tokens {
+		if current == nil {
+			return false
+		}
+		if t.isIndex {
+			arr, ok := current.([]interface{})
+			if !ok || t.index < 0 || t.index >= len(arr) {
+				return false
+			}
+			current = arr[t.index]
+		} else {
+			m, ok := current.(map[string]interface{})
+			if !ok {
+				return false
+			}
+			val, exists := m[t.key]
+			if !exists {
+				return false
+			}
+			current = val
+		}
+	}
+	return true
+}
+
+// JSONContainsPath is the Go polyfill for MySQL JSON_CONTAINS_PATH / Postgres jsonb_path_exists.
+func JSONContainsPath(doc, oneOrAll string, paths ...string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	isAll := strings.EqualFold(strings.TrimSpace(oneOrAll), "all")
+	for _, p := range paths {
+		exists := jsonPathExists(doc, p)
+		if isAll && !exists {
+			return false
+		}
+		if !isAll && exists {
+			return true
+		}
+	}
+	return isAll
+}
+
+// JSONKeys is the Go polyfill for MySQL JSON_KEYS / Postgres jsonb_object_keys aggregation.
+func JSONKeys(doc string, path ...string) string {
+	p := "$"
+	if len(path) > 0 && path[0] != "" {
+		p = path[0]
+	}
+	val := extractJSONPath(doc, p)
+	m, ok := val.(map[string]interface{})
+	if !ok {
+		return "[]"
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	b, err := json.Marshal(keys)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+// JSONQuote is the Go polyfill for MySQL JSON_QUOTE / Postgres to_jsonb(s)::text.
+func JSONQuote(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return strconv.Quote(s)
+	}
+	return string(b)
+}
+
+// JSONUnquote is the Go polyfill for MySQL JSON_UNQUOTE / Postgres ((s)::jsonb #>> '{}').
+func JSONUnquote(s string) string {
+	var out string
+	if err := json.Unmarshal([]byte(s), &out); err == nil {
+		return out
+	}
+	if unq, err := strconv.Unquote(s); err == nil {
+		return unq
+	}
+	return s
+}
+
+// JSONExtract is the Go polyfill for MySQL JSON_EXTRACT / Postgres jsonb_path_query_first(...)::text.
+func JSONExtract(doc, path string) string {
+	val := extractJSONPath(doc, path)
+	if val == nil {
+		if jsonPathExists(doc, path) {
+			return "null"
+		}
+		return ""
+	}
+	b, err := json.Marshal(val)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// JSONType is the Go polyfill for MySQL JSON_TYPE / Postgres upper(jsonb_typeof(...)).
+func JSONType(val string) string {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return ""
+	}
+	var parsed interface{}
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return ""
+	}
+	switch v := parsed.(type) {
+	case nil:
+		return "NULL"
+	case bool:
+		return "BOOLEAN"
+	case float64:
+		if strings.ContainsAny(trimmed, ".eE") {
+			return "DOUBLE"
+		}
+		if v == float64(int64(v)) {
+			return "INTEGER"
+		}
+		return "DOUBLE"
+	case string:
+		return "STRING"
+	case []interface{}:
+		return "ARRAY"
+	case map[string]interface{}:
+		return "OBJECT"
+	default:
+		return "OPAQUE"
+	}
+}
+
+// JSONValid is the Go polyfill for MySQL JSON_VALID.
+func JSONValid(val string) bool {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return false
+	}
+	return json.Valid([]byte(trimmed))
+}
+
+func matchSQLLike(str, pattern string) bool {
+	sIdx, pIdx := 0, 0
+	starIdx, matchIdx := -1, 0
+	for sIdx < len(str) {
+		if pIdx < len(pattern) && (pattern[pIdx] == '_' || pattern[pIdx] == str[sIdx]) {
+			sIdx++
+			pIdx++
+		} else if pIdx < len(pattern) && pattern[pIdx] == '%' {
+			starIdx = pIdx
+			matchIdx = sIdx
+			pIdx++
+		} else if starIdx != -1 {
+			pIdx = starIdx + 1
+			matchIdx++
+			sIdx = matchIdx
+		} else {
+			return false
+		}
+	}
+	for pIdx < len(pattern) && pattern[pIdx] == '%' {
+		pIdx++
+	}
+	return pIdx == len(pattern)
+}
+
+func walkJSONSearch(node interface{}, curPath, searchStr string, matches *[]string) {
+	switch v := node.(type) {
+	case string:
+		if matchSQLLike(v, searchStr) {
+			*matches = append(*matches, curPath)
+		}
+	case []interface{}:
+		for i, elem := range v {
+			walkJSONSearch(elem, fmt.Sprintf("%s[%d]", curPath, i), searchStr, matches)
+		}
+	case map[string]interface{}:
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			walkJSONSearch(v[k], fmt.Sprintf("%s.%s", curPath, k), searchStr, matches)
+		}
+	}
+}
+
+// JSONSearch is the Go polyfill for MySQL JSON_SEARCH.
+func JSONSearch(doc, oneOrAll, searchStr string) string {
+	var root interface{}
+	if err := json.Unmarshal([]byte(doc), &root); err != nil {
+		return ""
+	}
+	var matches []string
+	walkJSONSearch(root, "$", searchStr, &matches)
+	if len(matches) == 0 {
+		return ""
+	}
+	if !strings.EqualFold(strings.TrimSpace(oneOrAll), "all") || len(matches) == 1 {
+		b, _ := json.Marshal(matches[0])
+		return string(b)
+	}
+	b, _ := json.Marshal(matches)
+	return string(b)
+}
+
+// ============================================================================
+// 2. Conditional & Null-Handling Built-in Functions
+// ============================================================================
+
+// If is the Go polyfill for MySQL IF(cond, thenVal, elseVal) / Postgres (CASE WHEN cond THEN thenVal ELSE elseVal END).
+func If[T any](cond bool, thenVal, elseVal T) T {
+	if cond {
+		return thenVal
+	}
+	return elseVal
+}
+
+// IfNull is the Go polyfill for MySQL IFNULL(val, fallback) / Postgres COALESCE(val, fallback).
+func IfNull[T any](val *T, fallback T) T {
+	if val != nil {
+		return *val
+	}
+	return fallback
+}
+
+// IfNullString is the Go polyfill for MySQL IFNULL(val, fallback) / Postgres COALESCE((val)::text, fallback)
+// when val is a typed pointer (such as *gormproc.Decimal or *int64) and fallback is a string.
+func IfNullString[T any](val *T, fallback string) string {
+	if val == nil {
+		return fallback
+	}
+	return fmt.Sprintf("%v", *val)
+}
+
+// Coalesce is the Go polyfill for SQL COALESCE(v1, v2, ...).
+func Coalesce[T any](vals ...*T) T {
+	for _, v := range vals {
+		if v != nil {
+			return *v
+		}
+	}
+	var zero T
+	return zero
+}
+
+// NullIf is the Go polyfill for SQL NULLIF(a, b).
+func NullIf[T comparable](a, b T) *T {
+	if a == b {
+		return nil
+	}
+	res := a
+	return &res
+}
+
+// Greatest is the Go polyfill for SQL GREATEST(v1, v2, ...).
+func Greatest[T cmp.Ordered](vals ...T) T {
+	if len(vals) == 0 {
+		var zero T
+		return zero
+	}
+	maxVal := vals[0]
+	for _, v := range vals[1:] {
+		if cmp.Compare(v, maxVal) > 0 {
+			maxVal = v
+		}
+	}
+	return maxVal
+}
+
+// Least is the Go polyfill for SQL LEAST(v1, v2, ...).
+func Least[T cmp.Ordered](vals ...T) T {
+	if len(vals) == 0 {
+		var zero T
+		return zero
+	}
+	minVal := vals[0]
+	for _, v := range vals[1:] {
+		if cmp.Compare(v, minVal) < 0 {
+			minVal = v
+		}
+	}
+	return minVal
+}
+
+// ============================================================================
+// 3. Math & Bitwise Built-in Functions
+// ============================================================================
+
+// Abs is the Go polyfill for SQL ABS(x).
+func Abs(x float64) float64 {
+	return math.Abs(x)
+}
+
+// Round is the Go polyfill for SQL ROUND(x[, decimals]).
+func Round(x float64, decimals ...int) float64 {
+	if len(decimals) == 0 || decimals[0] == 0 {
+		return math.Round(x)
+	}
+	p := math.Pow(10, float64(decimals[0]))
+	return math.Round(x*p) / p
+}
+
+// Floor is the Go polyfill for SQL FLOOR(x).
+func Floor(x float64) float64 {
+	return math.Floor(x)
+}
+
+// Ceil is the Go polyfill for SQL CEIL(x).
+func Ceil(x float64) float64 {
+	return math.Ceil(x)
+}
+
+// Pow is the Go polyfill for SQL POW(x, y) / POWER(x, y).
+func Pow(x, y float64) float64 {
+	return math.Pow(x, y)
+}
+
+// Mod is the Go polyfill for SQL MOD(x, y).
+func Mod(x, y int64) int64 {
+	if y == 0 {
+		return 0
+	}
+	return x % y
+}
+
+// BitCount is the Go polyfill for MySQL BIT_COUNT(x) / Postgres bit_count(x::bit(64)).
+func BitCount(x uint64) int64 {
+	return int64(bits.OnesCount64(x))
+}
+
+// Rand is the Go polyfill for MySQL RAND() / Postgres RANDOM().
+func Rand() float64 {
+	return mathrand.Float64()
+}
+
+// ============================================================================
+// 4. String Built-in Functions
+// ============================================================================
+
+func unwrapConcatArg(v interface{}) (interface{}, bool) {
+	if v == nil {
+		return nil, true
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Ptr {
+		if rv.IsNil() {
+			return nil, true
+		}
+		rv = rv.Elem()
+	}
+	return rv.Interface(), false
+}
+
+// Concat is the Go polyfill for SQL CONCAT(...).
+func Concat(vals ...interface{}) string {
+	var b strings.Builder
+	for _, v := range vals {
+		unwrapped, isNil := unwrapConcatArg(v)
+		if isNil {
+			return ""
+		}
+		b.WriteString(fmt.Sprint(unwrapped))
+	}
+	return b.String()
+}
+
+// ConcatWS is the Go polyfill for SQL CONCAT_WS(sep, ...).
+func ConcatWS(sep string, vals ...interface{}) string {
+	var parts []string
+	for _, v := range vals {
+		unwrapped, isNil := unwrapConcatArg(v)
+		if isNil {
+			continue
+		}
+		parts = append(parts, fmt.Sprint(unwrapped))
+	}
+	return strings.Join(parts, sep)
+}
+
+// Lower is the Go polyfill for SQL LOWER(s).
+func Lower(s string) string {
+	return strings.ToLower(s)
+}
+
+// Upper is the Go polyfill for SQL UPPER(s).
+func Upper(s string) string {
+	return strings.ToUpper(s)
+}
+
+// Trim is the Go polyfill for SQL TRIM(s).
+func Trim(s string) string {
+	return strings.TrimSpace(s)
+}
+
+// LTrim is the Go polyfill for SQL LTRIM(s).
+func LTrim(s string) string {
+	return strings.TrimLeft(s, " \t\n\r")
+}
+
+// RTrim is the Go polyfill for SQL RTRIM(s).
+func RTrim(s string) string {
+	return strings.TrimRight(s, " \t\n\r")
+}
+
+// TrimTrailing is the Go polyfill for SQL TRIM(TRAILING cutset FROM s).
+func TrimTrailing(s, cutset string) string {
+	if cutset == "" {
+		return s
+	}
+	for strings.HasSuffix(s, cutset) {
+		s = strings.TrimSuffix(s, cutset)
+	}
+	return s
+}
+
+// TrimLeading is the Go polyfill for SQL TRIM(LEADING cutset FROM s).
+func TrimLeading(s, cutset string) string {
+	if cutset == "" {
+		return s
+	}
+	for strings.HasPrefix(s, cutset) {
+		s = strings.TrimPrefix(s, cutset)
+	}
+	return s
+}
+
+// Replace is the Go polyfill for SQL REPLACE(s, old, new).
+func Replace(s, old, newStr string) string {
+	return strings.ReplaceAll(s, old, newStr)
+}
+
+// Substring is the Go polyfill for SQL SUBSTRING(s, pos[, length]) (1-based index; negative pos counts from end).
+func Substring(s string, pos int, length ...int) string {
+	runes := []rune(s)
+	n := len(runes)
+	if n == 0 || pos == 0 {
+		return ""
+	}
+	startIdx := 0
+	if pos > 0 {
+		startIdx = pos - 1
+	} else {
+		startIdx = n + pos
+	}
+	if startIdx < 0 || startIdx >= n {
+		return ""
+	}
+	if len(length) > 0 {
+		l := length[0]
+		if l <= 0 {
+			return ""
+		}
+		endIdx := startIdx + l
+		if endIdx > n {
+			endIdx = n
+		}
+		return string(runes[startIdx:endIdx])
+	}
+	return string(runes[startIdx:])
+}
+
+// SubstringIndex is the Go polyfill for MySQL SUBSTRING_INDEX(s, delim, count).
+func SubstringIndex(s, delim string, count int) string {
+	if delim == "" || count == 0 {
+		return ""
+	}
+	parts := strings.Split(s, delim)
+	if count > 0 {
+		if count >= len(parts) {
+			return s
+		}
+		return strings.Join(parts[:count], delim)
+	}
+	negCount := -count
+	if negCount >= len(parts) {
+		return s
+	}
+	return strings.Join(parts[len(parts)-negCount:], delim)
+}
+
+// Left is the Go polyfill for SQL LEFT(s, n).
+func Left(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if n >= len(runes) {
+		return s
+	}
+	return string(runes[:n])
+}
+
+// Right is the Go polyfill for SQL RIGHT(s, n).
+func Right(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if n >= len(runes) {
+		return s
+	}
+	return string(runes[len(runes)-n:])
+}
+
+// LPad is the Go polyfill for SQL LPAD(s, length, pad).
+func LPad(s string, length int, pad string) string {
+	if length <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) >= length {
+		return string(runes[:length])
+	}
+	padRunes := []rune(pad)
+	if len(padRunes) == 0 {
+		return ""
+	}
+	needed := length - len(runes)
+	var prefix []rune
+	for len(prefix) < needed {
+		prefix = append(prefix, padRunes...)
+	}
+	return string(prefix[:needed]) + s
+}
+
+// RPad is the Go polyfill for SQL RPAD(s, length, pad).
+func RPad(s string, length int, pad string) string {
+	if length <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) >= length {
+		return string(runes[:length])
+	}
+	padRunes := []rune(pad)
+	if len(padRunes) == 0 {
+		return ""
+	}
+	needed := length - len(runes)
+	var suffix []rune
+	for len(suffix) < needed {
+		suffix = append(suffix, padRunes...)
+	}
+	return s + string(suffix[:needed])
+}
+
+// CharLength is the Go polyfill for SQL CHAR_LENGTH(s).
+func CharLength(s string) int64 {
+	return int64(utf8.RuneCountInString(s))
+}
+
+// ByteLength is the Go polyfill for MySQL LENGTH(s) / Postgres OCTET_LENGTH(s).
+func ByteLength(s string) int64 {
+	return int64(len(s))
+}
+
+// FindInSet is the Go polyfill for MySQL FIND_IN_SET(needle, haystackList).
+func FindInSet(needle, haystackList string) int64 {
+	if haystackList == "" {
+		return 0
+	}
+	items := strings.Split(haystackList, ",")
+	for i, item := range items {
+		if item == needle {
+			return int64(i + 1)
+		}
+	}
+	return 0
+}
+
+// Format is the Go polyfill for MySQL FORMAT(x, decimals).
+func Format(x float64, decimals int) string {
+	if decimals < 0 {
+		decimals = 0
+	}
+	raw := strconv.FormatFloat(x, 'f', decimals, 64)
+	neg := false
+	if strings.HasPrefix(raw, "-") {
+		neg = true
+		raw = raw[1:]
+	}
+	parts := strings.SplitN(raw, ".", 2)
+	intPart := parts[0]
+	var commafied []byte
+	for i := 0; i < len(intPart); i++ {
+		if i > 0 && (len(intPart)-i)%3 == 0 {
+			commafied = append(commafied, ',')
+		}
+		commafied = append(commafied, intPart[i])
+	}
+	res := string(commafied)
+	if len(parts) == 2 {
+		res += "." + parts[1]
+	}
+	if neg {
+		res = "-" + res
+	}
+	return res
+}
+
+// Locate is the Go polyfill for MySQL LOCATE(substr, str) / Postgres POSITION(substr IN str).
+func Locate(substr, str string) int64 {
+	if substr == "" {
+		return 1
+	}
+	byteIdx := strings.Index(str, substr)
+	if byteIdx == -1 {
+		return 0
+	}
+	return int64(utf8.RuneCountInString(str[:byteIdx]) + 1)
+}
+
+// ============================================================================
+// 5. Date/Time, Crypto & Session Built-in Functions
+// ============================================================================
+
+func parseSQLDateTime(dt string) (time.Time, bool) {
+	dt = strings.TrimSpace(dt)
+	layouts := []string{
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05.000",
+		"2006-01-02 15:04:05",
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, dt); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// DateFormat is the Go polyfill for MySQL DATE_FORMAT(dt, format) / Postgres to_char(dt::timestamp, ...).
+func DateFormat(dt, format string) string {
+	t, ok := parseSQLDateTime(dt)
+	if !ok {
+		return ""
+	}
+	replacer := strings.NewReplacer(
+		"%Y", "2006",
+		"%y", "06",
+		"%m", "01",
+		"%c", "1",
+		"%d", "02",
+		"%e", "2",
+		"%H", "15",
+		"%h", "03",
+		"%I", "03",
+		"%i", "04",
+		"%s", "05",
+		"%S", "05",
+		"%f", "000000",
+		"%p", "PM",
+		"%W", "Monday",
+		"%a", "Mon",
+		"%M", "January",
+		"%b", "Jan",
+		"%T", "15:04:05",
+		"%%", "%",
+	)
+	return t.Format(replacer.Replace(format))
+}
+
+func addSQLTimeInterval(t time.Time, amount int64, unit string) time.Time {
+	switch strings.ToUpper(strings.TrimSpace(unit)) {
+	case "MICROSECOND", "MICROSECONDS":
+		return t.Add(time.Duration(amount) * time.Microsecond)
+	case "MILLISECOND", "MILLISECONDS":
+		return t.Add(time.Duration(amount) * time.Millisecond)
+	case "SECOND", "SECONDS":
+		return t.Add(time.Duration(amount) * time.Second)
+	case "MINUTE", "MINUTES":
+		return t.Add(time.Duration(amount) * time.Minute)
+	case "HOUR", "HOURS":
+		return t.Add(time.Duration(amount) * time.Hour)
+	case "DAY", "DAYS":
+		return t.AddDate(0, 0, int(amount))
+	case "WEEK", "WEEKS":
+		return t.AddDate(0, 0, int(amount)*7)
+	case "MONTH", "MONTHS":
+		return t.AddDate(0, int(amount), 0)
+	case "QUARTER", "QUARTERS":
+		return t.AddDate(0, int(amount)*3, 0)
+	case "YEAR", "YEARS":
+		return t.AddDate(int(amount), 0, 0)
+	default:
+		return t.Add(time.Duration(amount) * time.Second)
+	}
+}
+
+func formatSQLTimePreservingLayout(orig string, t time.Time) string {
+	trimmed := strings.TrimSpace(orig)
+	if len(trimmed) == 10 && !strings.Contains(trimmed, ":") {
+		return t.Format("2006-01-02")
+	}
+	if strings.Contains(trimmed, ".") {
+		return t.Format("2006-01-02 15:04:05.000")
+	}
+	return t.Format("2006-01-02 15:04:05")
+}
+
+// DateAdd is the Go polyfill for MySQL DATE_ADD(dt, INTERVAL amount unit).
+func DateAdd(dt string, amount int64, unit string) string {
+	t, ok := parseSQLDateTime(dt)
+	if !ok {
+		return dt
+	}
+	return formatSQLTimePreservingLayout(dt, addSQLTimeInterval(t, amount, unit))
+}
+
+// DateSub is the Go polyfill for MySQL DATE_SUB(dt, INTERVAL amount unit).
+func DateSub(dt string, amount int64, unit string) string {
+	return DateAdd(dt, -amount, unit)
+}
+
+// DateDiff is the Go polyfill for MySQL DATEDIFF(dt1, dt2) (returns dt1 - dt2 in days).
+func DateDiff(dt1, dt2 string) int64 {
+	t1, ok1 := parseSQLDateTime(dt1)
+	t2, ok2 := parseSQLDateTime(dt2)
+	if !ok1 || !ok2 {
+		return 0
+	}
+	d1 := time.Date(t1.Year(), t1.Month(), t1.Day(), 0, 0, 0, 0, time.UTC)
+	d2 := time.Date(t2.Year(), t2.Month(), t2.Day(), 0, 0, 0, 0, time.UTC)
+	return int64(d1.Sub(d2) / (24 * time.Hour))
+}
+
+// TimestampDiff is the Go polyfill for MySQL TIMESTAMPDIFF(unit, dt1, dt2) (returns dt2 - dt1 in unit).
+func TimestampDiff(unit, dt1, dt2 string) int64 {
+	t1, ok1 := parseSQLDateTime(dt1)
+	t2, ok2 := parseSQLDateTime(dt2)
+	if !ok1 || !ok2 {
+		return 0
+	}
+	diff := t2.Sub(t1)
+	switch strings.ToUpper(strings.TrimSpace(unit)) {
+	case "MICROSECOND", "MICROSECONDS":
+		return diff.Microseconds()
+	case "SECOND", "SECONDS":
+		return int64(diff / time.Second)
+	case "MINUTE", "MINUTES":
+		return int64(diff / time.Minute)
+	case "HOUR", "HOURS":
+		return int64(diff / time.Hour)
+	case "DAY", "DAYS":
+		return int64(diff / (24 * time.Hour))
+	case "WEEK", "WEEKS":
+		return int64(diff / (7 * 24 * time.Hour))
+	case "MONTH", "MONTHS":
+		years := t2.Year() - t1.Year()
+		months := int(t2.Month()) - int(t1.Month())
+		total := years*12 + months
+		if t2.Day() < t1.Day() && total > 0 {
+			total--
+		} else if t2.Day() > t1.Day() && total < 0 {
+			total++
+		}
+		return int64(total)
+	case "YEAR", "YEARS":
+		years := t2.Year() - t1.Year()
+		if (t2.Month() < t1.Month() || (t2.Month() == t1.Month() && t2.Day() < t1.Day())) && years > 0 {
+			years--
+		}
+		return int64(years)
+	default:
+		return int64(diff / time.Second)
+	}
+}
+
+// UnixTimestamp is the Go polyfill for MySQL UNIX_TIMESTAMP([dt]).
+func UnixTimestamp(dt ...string) int64 {
+	if len(dt) == 0 || strings.TrimSpace(dt[0]) == "" {
+		return time.Now().UTC().Unix()
+	}
+	t, ok := parseSQLDateTime(dt[0])
+	if !ok {
+		return 0
+	}
+	return t.Unix()
+}
+
+// FromUnixTime is the Go polyfill for MySQL FROM_UNIXTIME(ts).
+func FromUnixTime(ts int64) string {
+	return time.Unix(ts, 0).UTC().Format("2006-01-02 15:04:05")
+}
+
+// CurDate is the Go polyfill for MySQL CURDATE() / Postgres CURRENT_DATE::text.
+func CurDate() string {
+	return time.Now().UTC().Format("2006-01-02")
+}
+
+// UTCDate is the Go polyfill for MySQL UTC_DATE().
+func UTCDate() string {
+	return time.Now().UTC().Format("2006-01-02")
+}
+
+// UTCTimestamp is the Go polyfill for MySQL UTC_TIMESTAMP().
+func UTCTimestamp() string {
+	return time.Now().UTC().Format("2006-01-02 15:04:05")
+}
+
+// RowCount is the Go polyfill for MySQL ROW_COUNT() / Postgres RowsAffected.
+func RowCount(db *gorm.DB) int64 {
+	if db == nil {
+		return 0
+	}
+	return db.RowsAffected
+}
+
+// UUID is the Go polyfill for MySQL UUID() / Postgres gen_random_uuid()::text.
+func UUID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// MD5 is the Go polyfill for SQL MD5(s).
+func MD5(s string) string {
+	sum := md5.Sum([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// SHA2 is the Go polyfill for MySQL SHA2(s, bits) / Postgres encode(sha256/sha384/sha512(...), 'hex').
+func SHA2(s string, bits int) string {
+	switch bits {
+	case 224:
+		sum := sha256.Sum224([]byte(s))
+		return hex.EncodeToString(sum[:])
+	case 384:
+		sum := sha512.Sum384([]byte(s))
+		return hex.EncodeToString(sum[:])
+	case 512:
+		sum := sha512.Sum512([]byte(s))
+		return hex.EncodeToString(sum[:])
+	default: // 0 or 256
+		sum := sha256.Sum256([]byte(s))
+		return hex.EncodeToString(sum[:])
+	}
+}
+
 

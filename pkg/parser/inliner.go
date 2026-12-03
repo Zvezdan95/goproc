@@ -702,7 +702,13 @@ func (e *inlineEngine) classifyCall(ctx *expandCtx, call *ast.CallExpr) (*classi
 	// 2. Locate target types.Object
 	var targetObj types.Object
 	var recvExpr ast.Expr
-	switch fun := call.Fun.(type) {
+	callFun := call.Fun
+	if idxExpr, ok := callFun.(*ast.IndexExpr); ok {
+		callFun = idxExpr.X
+	} else if idxListExpr, ok := callFun.(*ast.IndexListExpr); ok {
+		callFun = idxListExpr.X
+	}
+	switch fun := callFun.(type) {
 	case *ast.Ident:
 		targetObj = info.Uses[fun]
 	case *ast.SelectorExpr:
@@ -758,8 +764,11 @@ func (e *inlineEngine) classifyCall(ctx *expandCtx, call *ast.CallExpr) (*classi
 	if pkgPath == "errors" && fnObj.Name() == "New" {
 		return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
 	}
-	if pkgPath == "math" && fnObj.Name() == "Abs" {
-		return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
+	if pkgPath == "math" {
+		switch fnObj.Name() {
+		case "Abs", "Floor", "Ceil", "Round", "Pow":
+			return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
+		}
 	}
 
 	// 5. Explicit diagnostics for forbidden stdlib / I/O / runtime packages
@@ -1483,9 +1492,15 @@ func (e *inlineEngine) expandStmt(ctx *expandCtx, stmt ast.Stmt, isRoot bool, is
 					typExpr = typeToASTExpr(obj.Type())
 				}
 				if vs.Type != nil {
-					// Preserve gormproc.JSON / gormproc.Decimal / struct types on original declarations
+					// Preserve gormproc.JSON / gormproc.Decimal / *gormproc.Decimal / *gormproc.JSON / struct types on original declarations
 					if sel, ok := vs.Type.(*ast.SelectorExpr); ok {
 						typExpr = &ast.SelectorExpr{X: cloneExprBasic(sel.X), Sel: &ast.Ident{Name: sel.Sel.Name}}
+					} else if star, ok := vs.Type.(*ast.StarExpr); ok {
+						if sel, ok := star.X.(*ast.SelectorExpr); ok {
+							typExpr = &ast.StarExpr{
+								X: &ast.SelectorExpr{X: cloneExprBasic(sel.X), Sel: &ast.Ident{Name: sel.Sel.Name}},
+							}
+						}
 					} else if name.Name == "res" {
 						typExpr = cloneExprBasic(vs.Type)
 					}
@@ -2197,17 +2212,48 @@ func (e *inlineEngine) rewriteAndLiftExpr(ctx *expandCtx, expr ast.Expr) (ast.Ex
 			}
 			return &ast.Ident{Name: tmpVar}, append([]ast.Stmt{decl}, inlined...), nil
 		}
-		// Normalize math.Abs(x) -> ABS(x) so SQL engines evaluate it natively
-		if sel, ok := ex.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Abs" {
-			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "math" && len(ex.Args) == 1 {
-				rewArg, lift, err := e.rewriteAndLiftExpr(ctx, ex.Args[0])
-				if err != nil {
-					return nil, nil, err
+		// Normalize math.Abs/Floor/Ceil/Round/Pow -> ABS/FLOOR/CEIL/ROUND/POW so SQL engines evaluate them natively
+		if sel, ok := ex.Fun.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "math" {
+				var sqlFnName string
+				switch sel.Sel.Name {
+				case "Abs":
+					if len(ex.Args) == 1 {
+						sqlFnName = "ABS"
+					}
+				case "Floor":
+					if len(ex.Args) == 1 {
+						sqlFnName = "FLOOR"
+					}
+				case "Ceil":
+					if len(ex.Args) == 1 {
+						sqlFnName = "CEIL"
+					}
+				case "Round":
+					if len(ex.Args) == 1 {
+						sqlFnName = "ROUND"
+					}
+				case "Pow":
+					if len(ex.Args) == 2 {
+						sqlFnName = "POW"
+					}
 				}
-				return &ast.CallExpr{
-					Fun:  &ast.Ident{Name: "ABS"},
-					Args: []ast.Expr{rewArg},
-				}, lift, nil
+				if sqlFnName != "" {
+					var liftAll []ast.Stmt
+					var newArgs []ast.Expr
+					for _, arg := range ex.Args {
+						rewArg, lift, err := e.rewriteAndLiftExpr(ctx, arg)
+						if err != nil {
+							return nil, nil, err
+						}
+						liftAll = append(liftAll, lift...)
+						newArgs = append(newArgs, rewArg)
+					}
+					return &ast.CallExpr{
+						Fun:  &ast.Ident{Name: sqlFnName},
+						Args: newArgs,
+					}, liftAll, nil
+				}
 			}
 		}
 		rewCall, lift, err := e.rewriteCallArgs(ctx, ex)
@@ -2262,6 +2308,10 @@ func (e *inlineEngine) rewriteExprSimple(ctx *expandCtx, expr ast.Expr) ast.Expr
 			X:   e.rewriteExprSimple(ctx, ex.X),
 			Sel: &ast.Ident{Name: ex.Sel.Name},
 		}
+	case *ast.IndexExpr:
+		return e.rewriteExprSimple(ctx, ex.X)
+	case *ast.IndexListExpr:
+		return e.rewriteExprSimple(ctx, ex.X)
 	default:
 		return cloneExprBasic(expr)
 	}
@@ -2286,6 +2336,10 @@ func cloneExprBasic(expr ast.Expr) ast.Expr {
 		return &ast.ParenExpr{X: cloneExprBasic(ex.X)}
 	case *ast.SelectorExpr:
 		return &ast.SelectorExpr{X: cloneExprBasic(ex.X), Sel: &ast.Ident{Name: ex.Sel.Name}}
+	case *ast.IndexExpr:
+		return cloneExprBasic(ex.X)
+	case *ast.IndexListExpr:
+		return cloneExprBasic(ex.X)
 	}
 	return expr
 }

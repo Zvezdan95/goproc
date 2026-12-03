@@ -41,6 +41,8 @@ func qualifyType(fset *token.FileSet, expr ast.Expr, pkgName string) string {
 		return pkgName + "." + e.Name
 	case *ast.StarExpr:
 		return "*" + qualifyType(fset, e.X, pkgName)
+	case *ast.ArrayType:
+		return "[]" + qualifyType(fset, e.Elt, pkgName)
 	default:
 		return printType(fset, e)
 	}
