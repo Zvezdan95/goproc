@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	coreParser "github.com/user/gormproc/pkg/parser"
+	coreParser "github.com/Zvezdan95/goproc/pkg/parser"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -55,7 +55,7 @@ func SimpleProc(ctx context.Context, id int64) error { return nil }
 		},
 	}
 
-	src, err := GenerateCode("github.com/user/gormproc/example/procedures", genProcs)
+	src, err := GenerateCode("github.com/Zvezdan95/goproc/example/procedures", genProcs)
 	if err != nil {
 		t.Fatalf("GenerateCode failed: %v", err)
 	}
@@ -69,6 +69,13 @@ func SimpleProc(ctx context.Context, id int64) error { return nil }
 	}
 	if !strings.Contains(str, "return err") {
 		t.Errorf("Expected return err missing. Got:\n%s", str)
+	}
+	// Primitive-only procedure must NOT emit an unused procedures package import.
+	if strings.Contains(str, `"github.com/Zvezdan95/goproc/example/procedures"`) {
+		t.Errorf("Unexpected unused procedures import in primitive-only generated code:\n%s", str)
+	}
+	if !strings.Contains(str, `gormproc "github.com/Zvezdan95/goproc"`) {
+		t.Errorf("Expected runtime module import missing. Got:\n%s", str)
 	}
 }
 
@@ -101,12 +108,15 @@ func MultiProc(ctx context.Context, id int64) (Res1, Res2, error) { return Res1{
 		},
 	}
 
-	src, err := GenerateCode("github.com/user/gormproc/example/procedures", genProcs)
+	src, err := GenerateCode("github.com/Zvezdan95/goproc/example/procedures", genProcs)
 	if err != nil {
 		t.Fatalf("GenerateCode failed: %v", err)
 	}
 
 	str := string(src)
+	if !strings.Contains(str, `"github.com/Zvezdan95/goproc/example/procedures"`) {
+		t.Errorf("Expected procedures import when custom result structs are used. Got:\n%s", str)
+	}
 	if !strings.Contains(str, "MultiProc(ctx context.Context, id int64) (procedures.Res1, procedures.Res2, error)") {
 		t.Errorf("Expected multi-result signature missing. Got:\n%s", str)
 	}
@@ -141,7 +151,7 @@ func SingleProc(ctx context.Context, id int64) (Res1, error) { return Res1{}, ni
 		Func: fn,
 		Pkg:  &packages.Package{Fset: fset},
 	}
-	src, err := GenerateCode("github.com/user/gormproc/example/procedures", []GeneratedProc{{
+	src, err := GenerateCode("github.com/Zvezdan95/goproc/example/procedures", []GeneratedProc{{
 		Proc: proc, Hash: "11223344", PgSQL: "SELECT 1;", MySQLSQL: "SELECT 1;",
 	}})
 	if err != nil {
@@ -153,3 +163,69 @@ func SingleProc(ctx context.Context, id int64) (Res1, error) { return Res1{}, ni
 	}
 }
 
+func TestGenerateCodeWithOptionsCustomPkgContextAndDialects(t *testing.T) {
+	code := `package test
+import "context"
+func CustomCtxProc(c context.Context, id int64) (int64, error) { return 0, nil }
+func NoCtxProc(id int64) error { return nil }
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "test.go", code, 0)
+	if err != nil {
+		t.Fatalf("ParseFile failed: %v", err)
+	}
+	fnCustomCtx := file.Decls[1].(*ast.FuncDecl)
+	fnNoCtx := file.Decls[2].(*ast.FuncDecl)
+
+	// 1. Custom OutPkg + custom context variable name `c` + mysql-only dialect
+	srcMySQL, err := GenerateCodeWithOptions("github.com/Zvezdan95/goproc/example/procedures", []GeneratedProc{
+		{
+			Proc:     &coreParser.Procedure{Name: "CustomCtxProc", Func: fnCustomCtx, Pkg: &packages.Package{Fset: fset}},
+			Hash:     "aaaa1111",
+			MySQLSQL: "SELECT 1;",
+		},
+	}, GenerateOptions{OutPkg: "db-procs", Dialect: "mysql"})
+	if err != nil {
+		t.Fatalf("GenerateCodeWithOptions(mysql) failed: %v", err)
+	}
+	sMy := string(srcMySQL)
+	if !strings.Contains(sMy, "package db_procs") {
+		t.Errorf("expected sanitized package db_procs, got:\n%s", sMy)
+	}
+	if !strings.Contains(sMy, `p.db.WithContext(c).Raw("CALL customctxproc_aaaa1111(?)", id).Scan(&result).Error`) {
+		t.Errorf("expected custom context param `c` and direct mysql branch, got:\n%s", sMy)
+	}
+	if strings.Contains(sMy, ".postgres.sql") || strings.Contains(sMy, "PostgresSQL:") {
+		t.Errorf("mysql-only output must not embed postgres SQL, got:\n%s", sMy)
+	}
+
+	// 2. Context-less procedure + postgres-only dialect (no unused "context" import)
+	srcPG, err := GenerateCodeWithOptions("github.com/Zvezdan95/goproc/example/procedures", []GeneratedProc{
+		{
+			Proc:  &coreParser.Procedure{Name: "NoCtxProc", Func: fnNoCtx, Pkg: &packages.Package{Fset: fset}},
+			Hash:  "bbbb2222",
+			PgSQL: "SELECT 1;",
+		},
+	}, GenerateOptions{OutPkg: "pgprocs", Dialect: "postgres"})
+	if err != nil {
+		t.Fatalf("GenerateCodeWithOptions(postgres) failed: %v", err)
+	}
+	sPG := string(srcPG)
+	if !strings.Contains(sPG, "package pgprocs") {
+		t.Errorf("expected package pgprocs, got:\n%s", sPG)
+	}
+	if strings.Contains(sPG, `"context"`) {
+		t.Errorf("context-less procedures must not import context, got:\n%s", sPG)
+	}
+	if !strings.Contains(sPG, `p.db.Exec("CALL noctxproc_bbbb2222(?)", id).Error`) {
+		t.Errorf("expected p.db.Exec without WithContext, got:\n%s", sPG)
+	}
+	if strings.Contains(sPG, ".mysql.sql") || strings.Contains(sPG, "MySQLSQL:") {
+		t.Errorf("postgres-only output must not embed mysql SQL, got:\n%s", sPG)
+	}
+
+	// 3. Invalid dialect rejected
+	if _, err := GenerateCodeWithOptions("", nil, GenerateOptions{Dialect: "oracle"}); err == nil {
+		t.Fatalf("expected error for unsupported dialect")
+	}
+}

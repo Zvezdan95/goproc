@@ -217,7 +217,7 @@ func embedsBaseService(t types.Type) bool {
 		}
 		fNamed := unwrapNamed(f.Type())
 		if fNamed != nil && fNamed.Obj() != nil && fNamed.Obj().Name() == "BaseService" {
-			if fNamed.Obj().Pkg() != nil && strings.HasSuffix(fNamed.Obj().Pkg().Path(), "gormproc") {
+			if fNamed.Obj().Pkg() != nil && (isGormprocPkgPath(fNamed.Obj().Pkg().Path()) || fNamed.Obj().Pkg().Name() == "gormproc") {
 				return true
 			}
 		}
@@ -1125,7 +1125,7 @@ func (e *inlineEngine) classifyCall(ctx *expandCtx, call *ast.CallExpr) (*classi
 	}
 
 	// 4. gormproc polyfills & allowed SQL-mapped stdlib helpers
-	if pkgPath == "github.com/user/gormproc" || strings.HasSuffix(pkgPath, "/gormproc") {
+	if isGormprocPkgPath(pkgPath) {
 		return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
 	}
 	if pkgPath == "fmt" && (fnObj.Name() == "Sprintf" || fnObj.Name() == "Errorf") {

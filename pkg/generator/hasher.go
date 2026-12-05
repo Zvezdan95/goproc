@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 
-	"github.com/user/gormproc/pkg/parser"
+	"github.com/Zvezdan95/goproc/pkg/parser"
 )
 
 // GenerateHash produces a deterministic 8-character hash for a procedure

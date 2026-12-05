@@ -3,7 +3,7 @@ package gormproc_test
 import (
 	"testing"
 
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 )
 
 func TestREADMEExample(t *testing.T) {

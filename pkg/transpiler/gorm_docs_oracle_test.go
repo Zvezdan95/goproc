@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/user/gormproc/pkg/parser"
+	"github.com/Zvezdan95/goproc/pkg/parser"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"

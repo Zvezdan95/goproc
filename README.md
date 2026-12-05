@@ -1,132 +1,168 @@
-# gormproc
+# gormproc (`github.com/Zvezdan95/goproc`)
 
-A Go library, AST transpiler, and code generator that compiles a strictly validated subset of idiomatic Go functions into SQL stored procedures (PostgreSQL PL/pgSQL and MySQL SQL).
+A Go library, AST transpiler, and code generator that compiles a strictly validated subset of idiomatic Go functions into SQL stored procedures for **MySQL 8.0+** and **PostgreSQL 16+ (PL/pgSQL)**—while letting the exact same Go code execute natively against GORM in tests or non-procedure builds.
 
-## Overview
+## Why gormproc?
 
-Stored procedures offer execution speed and transactional isolation inside the database engine, but managing them in modern application stacks suffers from poor developer experience: raw SQL strings, lack of type safety, deployment sync issues, and brittle migration scripts. `gormproc` solves this by enabling developers to author stored procedures in idiomatic Go code while leveraging GORM for data access.
+Stored procedures give you database-side execution speed and transactional locality, but maintaining them by hand means untyped SQL strings, duplicated logic, and brittle migration scripts. `gormproc` lets you write stored procedures in idiomatic Go using GORM query builders (both Traditional and Generics `gorm.G[T]` APIs) and compiles them into content-hashed `.mysql.sql` and `.postgres.sql` procedures plus a typed Go client wrapper with embedded SQL and automatic migrations.
 
-## Architecture & Core Concepts
+---
 
-### 1. Procedure Discovery & Recursive Helper Inlining
-Only functions or methods explicitly annotated with `//gorm:procedure` are compiled into standalone SQL stored procedures (`CREATE PROCEDURE` in MySQL, `CREATE PROCEDURE` / `CREATE OR REPLACE FUNCTION ... RETURNS TABLE(...)` in PostgreSQL).
+## Quickstart
 
-To keep your Go code modular and concise, you can freely extract shared logic into:
-- **Standalone helper functions** (`func adjustBalance(tx *gorm.DB, ...) error`)
-- **Unmarked helper structs and methods** (structs without `//gorm:procedure` or `gormproc.BaseService`)
-- **Go interfaces** whose concrete implementations are statically resolvable
+### 1. Install the library and CLI
 
-The transpiler recursively traces and inlines all helper function, method, and interface calls directly into the parent procedure's SQL body with hygienic local variable renaming—without creating extra stored procedures in the database.
-
-```go
-type LedgerRecorder interface {
-	RecordTransfer(tx *gorm.DB, accountID int64, amount float64) error
-}
-
-type sqlLedgerRecorder struct{}
-
-func (r *sqlLedgerRecorder) RecordTransfer(tx *gorm.DB, accountID int64, amount float64) error {
-	return insertTransferRow(tx, accountID, amount)
-}
-
-func insertTransferRow(tx *gorm.DB, accountID int64, amount float64) error {
-	return tx.Exec("INSERT INTO transfers (account_id, amount) VALUES (?, ?)", accountID, amount).Error
-}
-
-//gorm:procedure
-func (s *BookService) ProcessRound(ctx context.Context, accountID int64, amount float64) error {
-	var recorder LedgerRecorder = &sqlLedgerRecorder{}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// Inlined directly as INSERT INTO transfers ... inside ProcessRound!
-		return recorder.RecordTransfer(tx, accountID, amount)
-	})
-}
+```bash
+go get github.com/Zvezdan95/goproc
+go install github.com/Zvezdan95/goproc/cmd/gormproc@latest
 ```
 
-### 2. The Polyfill Interceptor Pattern
-Because Go executes in-memory and SQL executes in the database engine, there is an impedance mismatch for native database functions (like JSON manipulation, timestamps, or last-insert IDs). `gormproc` solves this using Polyfills.
-
-You call `gormproc` functions in your Go code (which execute native Go logic in memory), and the transpiler intercepts these calls and replaces them with native SQL equivalents:
+### 2. Author a stored procedure in Go
 
 ```go
-// Go Code
-now := gormproc.Now()
-count := gormproc.JSONLength(jsonStr, "$")
-extId := gormproc.JSONExtractString(jsonStr, "$[0].id")
+package procedures
 
-// Generated MySQL
-SET v_now = NOW(3);
-SET v_count = JSON_LENGTH(p_jsonStr, "$");
-SET v_extId = JSON_UNQUOTE(JSON_EXTRACT(p_jsonStr, "$[0].id"));
-```
+import (
+	"context"
+	"errors"
 
-### 3. SQL Type Aliases (`gormproc.JSON` & `gormproc.Decimal`)
-Standard Go `string` and `float64` parameters map to `TEXT` and `DOUBLE` / `NUMERIC`. When you need native database `JSON` or fixed-point `DECIMAL(65,18)` types while keeping full Go `string` / `float64` compatibility in memory, use the built-in type aliases:
+	"gorm.io/gorm"
+)
 
-```go
-//gorm:procedure
-func (s *BookService) BookRound(
-	ctx context.Context,
-	roundID int64,
-	actions gormproc.JSON,       // JSON in MySQL, TEXT in PostgreSQL
-	exchangeRate gormproc.Decimal, // DECIMAL(65,18) in MySQL, NUMERIC in PostgreSQL
-) error
-```
+type BillingResult struct {
+	ID    int64   `gorm:"column:id"`
+	Total float64 `gorm:"column:total"`
+}
 
-### 4. Dependency Injection (DI) Interceptor for External Sub-Procedures
-When your stored procedure needs to invoke another stored procedure in the database, use standard Go Dependency Injection.
-
-If an injected service embeds `gormproc.BaseService`, calling its methods represents a cross-procedure boundary and automatically emits a `CALL` statement:
-- Add `//gorm:proc <schema.ProcName>` above a stub method to preserve exact database schema qualification and casing.
-- Pass pointer arguments (`*float64`, `*int64`, `*string`, `*bool`) for SQL `OUT` / `INOUT` parameters.
-
-```go
-type SubProcService struct {
-	gormproc.BaseService // Marks methods as external stored procedure CALLs
+type BillingService struct {
 	db *gorm.DB
 }
 
-//gorm:proc billing.AllocatePaymentSplit
-func (s *SubProcService) AllocatePaymentSplit(
-	balPrimary, balCredit, amount, rate float64,
-	options int64,
-	outPrimary, outCredit *float64,
-) error {
-	return nil
-}
+//gorm:procedure
+func (b *BillingService) ProcessBilling(ctx context.Context, userID int64, amount float64) (BillingResult, error) {
+	var res BillingResult
 
-// Inside a //gorm:procedure method:
-// Emits: CALL billing.AllocatePaymentSplit(..., v_part_primary, v_part_credit);
-if err := s.subProc.AllocatePaymentSplit(bal, creditBal, amt, rate, opts, &partPrimary, &partCredit); err != nil {
-	return err
+	err := b.db.Transaction(func(tx *gorm.DB) error {
+		if amount <= 0 {
+			return errors.New("amount must be greater than zero")
+		}
+		return tx.Table("invoices").
+			Select("id, total").
+			Where("user_id = ?", userID).
+			First(&res).Error
+	})
+
+	return res, err
 }
 ```
 
-### 5. Querying and Scanning (`SelectInto`)
-To fetch data directly into local variables without allocating complex Go structs, use `gormproc.SelectInto`:
+### 3. Generate SQL procedures and Go wrappers
+
+Run the CLI directly or add a `//go:generate` directive:
+
+```go
+//go:generate gormproc -dir ./procedures -out ./gen/procedures.go
+```
+
+```bash
+gormproc -dir ./example/procedures -out ./example/gen/procedures.go
+```
+
+#### CLI Flags
+
+| Flag | Default | Description |
+| :--- | :--- | :--- |
+| `-dir` | `.` | Directory containing Go files with `//gorm:procedure` functions |
+| `-out` | `gen/procedures.go` | Output path for the generated Go wrapper |
+| `-out-pkg` | *(dir name)* | Package name for the generated Go wrapper (auto-derived from `-out` directory) |
+| `-pkg` | *(auto-detected)* | Import path of the procedures package |
+| `-dialect` | `both` | Target SQL dialect: `both`, `mysql`, or `postgres` |
+| `-clean` | `true` | Automatically remove stale `*.mysql.sql` / `*.postgres.sql` files in the output directory |
+| `-version` | `false` | Print CLI version and exit |
+
+### 4. Auto-migrate and call from Go
+
+```go
+import (
+	gormproc "github.com/Zvezdan95/goproc"
+	"yourmodule/gen"
+)
+
+if err := gormproc.AutoMigrate(db, gen.RegisteredProcedures...); err != nil {
+	log.Fatal(err)
+}
+
+procs := gen.NewProcedures(db)
+res, err := procs.ProcessBilling(ctx, 1001, 49.99)
+```
+
+---
+
+## Core Features
+
+### 1. Idiomatic GORM Query Builders (Traditional & Generics `gorm.G[T]`)
+
+`gormproc` transpiles GORM query builder chains—including the full [GORM Query API](https://gorm.io/docs/query.html) (see [example/procedures/gorm_query_docs.go](example/procedures/gorm_query_docs.go) and generated SQL in [example/gen/](example/gen))—into dialect-accurate MySQL and PostgreSQL SQL:
+
+- **Generics API (`gorm.G[T](db)`)**: `First(ctx)`, `Take(ctx)`, `Last(ctx)`, `Find(ctx)`, `Where`, `Or`, `Not`, `Joins(clause.Has(...))`, `Joins(clause.LeftJoin.Association(...), fn)`, and `AssociationFrom(..., subquery).As(...)`.
+- **Traditional API**: `Model`, `Table`, `Select` (string, varargs, `[]string`, expressions), `Distinct` (including `Pluck` and `Count`), `Where` / `Or` / `Not` (string, struct with zero-value skipping & explicit search fields, map preserving zero values, PK slices, `IN ?` / `NOT IN ?` slice expansion), `Order` (including `Clauses(clause.OrderBy{Expression: clause.Expr{...}})`), `Limit` / `Offset` (including `-1` resets), `Group`, `Having`, `Clauses(clause.Locking{...})`, `Joins` / `InnerJoins` (raw string, association preloading, conditional joins, derived-table subqueries), `Unscoped`, `Scan`, `Row().Scan`, and `Raw`.
+- **Automatic `SELECT ... INTO` & Struct Flattening**: Scanning into local scalar variables or local structs automatically compiles to `SELECT ... INTO v_<var>_<Field>` (preserving prior values on 0 rows in both MySQL and PostgreSQL).
+- **Model Semantics**: Primary-key / first-field fallback ordering, pre-populated PK filters (`User{ID: 10}`), automatic `gorm.DeletedAt` soft-delete (`deleted_at IS NULL`), `result.RowsAffected`, and `errors.Is(err, gorm.ErrRecordNotFound)`.
+- **SQL Cursor Loops**: `rows, err := db.Table(...).Rows()` with `defer rows.Close()` and `for rows.Next() { rows.Scan(...) }` compiles to MySQL `DECLARE CURSOR` + `FETCH` loops and PostgreSQL `FOR v_rec IN SELECT ... LOOP`.
+
+### 2. Procedure Discovery & Recursive Helper Inlining
+
+Only functions or methods annotated with `//gorm:procedure` are compiled into standalone SQL stored procedures. Shared logic extracted into standalone helper functions, unmarked structs/methods, or statically resolvable Go interfaces is recursively inlined directly into the parent SQL procedure with hygienic local variable renaming.
+
+### 3. Native SQL Polyfills & Type Aliases
+
+Call native SQL functions through the `gormproc` package (`Now`, `Coalesce`, `IfNull`, `JSONExtract`, `JSONExtractString`, `JSONSet`, `JSONArrayAppend`, `DateAdd`, `DateDiff`, `TimestampDiff`, `Concat`, `Lower`, `Upper`, `Round`, `Abs`, `LastInsertID`, `RowCount`, `SelectInto`, `SignalError`, etc.). They run natively in Go for unit tests and live-DB pure-Go mode, and transpile directly to native MySQL / PostgreSQL functions.
+
+Built-in SQL type aliases:
+- `gormproc.JSON` (`= string`) → `JSON` (MySQL) / `TEXT` (PostgreSQL)
+- `gormproc.Decimal` (`= float64`) → `DECIMAL(65,18)` (MySQL) / `NUMERIC(65,18)` (PostgreSQL)
+
+### 4. External Sub-Procedures (`//gorm:proc`) & Custom Database UDFs (`//gorm:func`)
+
+- Embed `gormproc.BaseService` on an injected service and annotate methods with `//gorm:proc <schema.ProcName>` to emit `CALL <schema.ProcName>(...)` (with pointer args mapped to `OUT`/`INOUT` parameters).
+- Annotate standalone Go stub functions or methods with `//gorm:func <schema.FuncName>` to map custom database UDFs without modifying the `gormproc` library itself.
+
+```go
+//gorm:func myschema.CalculateFee
+func CalculateFee(amount gormproc.Decimal, tier int64) gormproc.Decimal {
+	return amount * 0.05 // Go fallback for pure-Go testing
+}
+```
+
+### 5. Explicit `SelectInto`
+
+For complex raw SQL queries fetching into local variables, `gormproc.SelectInto` compiles directly to `SELECT ... INTO`:
 
 ```go
 var balance float64
-var accountId int64
-gormproc.SelectInto(tx, "SELECT balance, id FROM accounts WHERE user_id = ? FOR UPDATE", userID, &balance, &accountId)
-
-// Generated SQL:
-// SELECT balance, id INTO v_balance, v_accountId FROM accounts WHERE user_id = p_userID FOR UPDATE;
+var accountID int64
+gormproc.SelectInto(tx, "SELECT balance, id FROM accounts WHERE user_id = ? FOR UPDATE", userID, &balance, &accountID)
 ```
+
+---
 
 ## Supported Go Subset & Compile-Time Validation
 
-To guarantee 100% transpilability across PostgreSQL and MySQL, the static analyzer enforces strict compile-time bounds across the entire call graph:
+The static analyzer enforces strict transpilability across the entire transitive call graph:
 
 - **Allowed:**
-  - Primitive types (`int64`, `float64`, `string`, `bool`) and `gormproc.JSON` / `gormproc.Decimal`.
-  - Standard control structures: `if` / `else if` / `else`, `for` loops (including `continue` and `break` with automatic post-increment handling), and `switch` / `case`.
-  - Compound assignments (`+=`, `-=`, `*=`, `/=`) and `++` / `--` statements.
-  - Recursive calls to helper functions, unmarked struct methods, and statically bound Go interfaces.
-  - Polyfill calls from the `gormproc` package and `gormproc.BaseService` sub-procedure calls.
+  - Primitive types (`int*`, `uint*`, `float*`, `string`, `bool`), `time.Time`, `gorm.DeletedAt`, `gormproc.JSON`, `gormproc.Decimal`, and model/result structs.
+  - Control flow: `if` / `else if` / `else`, `for` loops (`continue`, `break`), `switch` / `case`, compound assignments (`+=`, `-=`, `*=`, `/=`), and `++` / `--`.
+  - GORM query builders (including slice/map literals passed as GORM conditions/selections and `defer rows.Close()` on `*sql.Rows`).
+  - Recursive inlining of helper functions, unmarked struct methods, and statically bound interfaces.
+  - `gormproc.*` polyfills, `//gorm:func` UDF stubs, and `gormproc.BaseService` / `//gorm:proc` calls.
+- **Forbidden (Rejected at Compile Time with Call-Chain Diagnostics):**
+  - Disk/file I/O (`os`, `io`, `bufio`, `path/filepath`), network I/O (`net`, `net/http`), `reflect`, `unsafe`, `syscall`, `os/exec`.
+  - Factory patterns (returning non-`error` interfaces, returning closures, ambiguous multi-implementation interfaces, recursive call cycles).
+  - Goroutines (`go`), channels (`<-`), `select`, arbitrary `defer` statements, and non-GORM slices/maps/`make`.
 
-- **Forbidden (Rejected at Compile Time with Call Chain Diagnostics):**
-  - Untranspilable standard/external packages such as disk/filesystem I/O (`os.ReadFile`, `io`, `path/filepath`), network I/O (`net`, `net/http`), reflection, or OS/process calls—no matter how deeply nested behind helper functions or interfaces.
-  - **Factory patterns:** functions or methods returning non-`error` interfaces, functions returning closures/`func` values, constructors returning struct pointers with methods, conditional runtime interface assignments, or ambiguous interfaces with multiple concrete implementations.
-  - Recursive call cycles (`A -> B -> A`).
-  - Goroutines (`go func()`), channels (`<-`), `defer`, `select`, `range`, slices, maps, and `make`.
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).

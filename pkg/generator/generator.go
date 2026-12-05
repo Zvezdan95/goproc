@@ -9,9 +9,12 @@ import (
 	"go/token"
 	"path/filepath"
 	"strings"
+	"unicode"
 
-	"github.com/user/gormproc/pkg/parser"
+	"github.com/Zvezdan95/goproc/pkg/parser"
 )
+
+const runtimeModulePath = "github.com/Zvezdan95/goproc"
 
 type GeneratedProc struct {
 	Proc     *parser.Procedure
@@ -20,10 +23,60 @@ type GeneratedProc struct {
 	MySQLSQL string
 }
 
+// GenerateOptions controls generated wrapper package naming and dialect inclusion.
+type GenerateOptions struct {
+	// OutPkg is the Go package name emitted at the top of the generated file (defaults to "gen").
+	OutPkg string
+	// Dialect controls which SQL dialects are embedded: "both" (default), "mysql", or "postgres".
+	Dialect string
+}
+
+func sanitizePkgName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == "/" {
+		return "gen"
+	}
+	var b strings.Builder
+	for i, r := range name {
+		if unicode.IsLetter(r) || r == '_' || (i > 0 && unicode.IsDigit(r)) {
+			b.WriteRune(unicode.ToLower(r))
+		} else if r == '-' {
+			b.WriteByte('_')
+		}
+	}
+	res := b.String()
+	if res == "" {
+		return "gen"
+	}
+	return res
+}
+
+func normalizeDialect(dialect string) (string, error) {
+	d := strings.ToLower(strings.TrimSpace(dialect))
+	if d == "" {
+		return "both", nil
+	}
+	switch d {
+	case "both", "mysql", "postgres":
+		return d, nil
+	default:
+		return "", fmt.Errorf("unsupported dialect %q (expected both, mysql, or postgres)", dialect)
+	}
+}
+
 func printType(fset *token.FileSet, node interface{}) string {
 	var buf bytes.Buffer
 	printer.Fprint(&buf, fset, node)
 	return buf.String()
+}
+
+func isContextTypeExpr(expr ast.Expr) bool {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Name == "context" && sel.Sel.Name == "Context"
 }
 
 func qualifyType(fset *token.FileSet, expr ast.Expr, pkgName string) string {
@@ -48,13 +101,75 @@ func qualifyType(fset *token.FileSet, expr ast.Expr, pkgName string) string {
 	}
 }
 
-func buildFuncSig(fset *token.FileSet, funcType *ast.FuncType, pkgName string) (string, []string) {
+type parsedFuncSig struct {
+	sig        string
+	results    []string
+	ctxParam   string
+	hasContext bool
+	argNames   []string
+	usesPkg    bool
+	usesTime   bool
+}
+
+func buildFuncSig(fset *token.FileSet, funcType *ast.FuncType, pkgName string) parsedFuncSig {
 	var params []string
+	var argNames []string
+	var ctxParam string
+	hasContext := false
+	usesPkg := false
+	usesTime := false
+	pkgPrefix := ""
+	if pkgName != "" {
+		pkgPrefix = pkgName + "."
+	}
+
+	checkTypeRefs := func(typeStr string) {
+		if pkgPrefix != "" && strings.Contains(typeStr, pkgPrefix) {
+			usesPkg = true
+		}
+		if strings.Contains(typeStr, "time.") {
+			usesTime = true
+		}
+	}
+
+	anonIdx := 0
 	if funcType.Params != nil {
 		for _, field := range funcType.Params.List {
+			isCtx := isContextTypeExpr(field.Type)
 			typeStr := qualifyType(fset, field.Type, pkgName)
+			checkTypeRefs(typeStr)
+			if isCtx {
+				hasContext = true
+			}
+			if len(field.Names) == 0 {
+				var pName string
+				if isCtx {
+					pName = "ctx"
+					if ctxParam == "" {
+						ctxParam = pName
+					}
+				} else {
+					pName = fmt.Sprintf("arg%d", anonIdx)
+					anonIdx++
+					argNames = append(argNames, pName)
+				}
+				params = append(params, fmt.Sprintf("%s %s", pName, typeStr))
+				continue
+			}
 			for _, name := range field.Names {
-				params = append(params, fmt.Sprintf("%s %s", name.Name, typeStr))
+				pName := name.Name
+				if isCtx {
+					if pName != "_" && ctxParam == "" {
+						ctxParam = pName
+					}
+				} else {
+					if pName == "_" {
+						pName = fmt.Sprintf("arg%d", anonIdx)
+						anonIdx++
+					}
+					argNames = append(argNames, pName)
+				}
+				params = append(params, fmt.Sprintf("%s %s", pName, typeStr))
 			}
 		}
 	}
@@ -62,7 +177,15 @@ func buildFuncSig(fset *token.FileSet, funcType *ast.FuncType, pkgName string) (
 	var results []string
 	if funcType.Results != nil {
 		for _, field := range funcType.Results.List {
-			results = append(results, qualifyType(fset, field.Type, pkgName))
+			typeStr := qualifyType(fset, field.Type, pkgName)
+			checkTypeRefs(typeStr)
+			if len(field.Names) > 1 {
+				for range field.Names {
+					results = append(results, typeStr)
+				}
+			} else {
+				results = append(results, typeStr)
+			}
 		}
 	}
 
@@ -73,71 +196,105 @@ func buildFuncSig(fset *token.FileSet, funcType *ast.FuncType, pkgName string) (
 		resStr = fmt.Sprintf(" (%s)", strings.Join(results, ", "))
 	}
 
-	return fmt.Sprintf("(%s)%s", strings.Join(params, ", "), resStr), results
+	return parsedFuncSig{
+		sig:        fmt.Sprintf("(%s)%s", strings.Join(params, ", "), resStr),
+		results:    results,
+		ctxParam:   ctxParam,
+		hasContext: hasContext,
+		argNames:   argNames,
+		usesPkg:    usesPkg,
+		usesTime:   usesTime,
+	}
 }
 
-// GenerateCode writes the gen/procedures.go file contents.
+// GenerateCode writes the gen/procedures.go file contents using default options
+// (package gen, both mysql and postgres dialects).
 func GenerateCode(pkgPath string, procs []GeneratedProc) ([]byte, error) {
+	return GenerateCodeWithOptions(pkgPath, procs, GenerateOptions{
+		OutPkg:  "gen",
+		Dialect: "both",
+	})
+}
+
+// GenerateCodeWithOptions writes the generated Go wrapper file contents using the provided options.
+func GenerateCodeWithOptions(pkgPath string, procs []GeneratedProc, opts GenerateOptions) ([]byte, error) {
+	dialect, err := normalizeDialect(opts.Dialect)
+	if err != nil {
+		return nil, err
+	}
+	outPkg := sanitizePkgName(opts.OutPkg)
+	includePG := dialect == "both" || dialect == "postgres"
+	includeMySQL := dialect == "both" || dialect == "mysql"
+
 	var buf bytes.Buffer
-	pkgName := filepath.Base(pkgPath)
+	pkgName := ""
+	if pkgPath != "" {
+		pkgName = filepath.Base(pkgPath)
+	}
 
-	buf.WriteString("// Code generated by gormproc. DO NOT EDIT.\n")
-	buf.WriteString("package gen\n\n")
-
+	sigs := make([]parsedFuncSig, len(procs))
+	usesContext := false
 	usesTime := false
-	for _, p := range procs {
+	usesPkg := false
+	for i, p := range procs {
 		fset := p.Proc.Pkg.Fset
-		sig, _ := buildFuncSig(fset, p.Proc.Func.Type, pkgName)
-		if strings.Contains(sig, "time.") {
+		sigs[i] = buildFuncSig(fset, p.Proc.Func.Type, pkgName)
+		if sigs[i].hasContext {
+			usesContext = true
+		}
+		if sigs[i].usesTime {
 			usesTime = true
-			break
+		}
+		if sigs[i].usesPkg {
+			usesPkg = true
 		}
 	}
 
+	buf.WriteString("// Code generated by gormproc. DO NOT EDIT.\n")
+	buf.WriteString(fmt.Sprintf("package %s\n\n", outPkg))
+
 	buf.WriteString("import (\n")
-	buf.WriteString("\t\"context\"\n")
+	if usesContext {
+		buf.WriteString("\t\"context\"\n")
+	}
 	buf.WriteString("\t_ \"embed\"\n")
 	if usesTime {
 		buf.WriteString("\t\"time\"\n")
 	}
 	buf.WriteString("\t\"gorm.io/gorm\"\n")
-	buf.WriteString(fmt.Sprintf("\t\"%s\"\n", pkgPath))
-	buf.WriteString("\t\"github.com/user/gormproc\"\n")
+	if usesPkg && pkgPath != "" {
+		buf.WriteString(fmt.Sprintf("\t\"%s\"\n", pkgPath))
+	}
+	buf.WriteString(fmt.Sprintf("\tgormproc \"%s\"\n", runtimeModulePath))
 	buf.WriteString(")\n\n")
 
 	// Pre-extract signatures to build interface
 	buf.WriteString("type Procedures interface {\n")
-	for _, p := range procs {
-		fset := p.Proc.Pkg.Fset
-		funcSig, _ := buildFuncSig(fset, p.Proc.Func.Type, pkgName)
-		buf.WriteString(fmt.Sprintf("\t%s%s\n", p.Proc.Name, funcSig))
+	for i, p := range procs {
+		buf.WriteString(fmt.Sprintf("\t%s%s\n", p.Proc.Name, sigs[i].sig))
 	}
 	buf.WriteString("}\n\n")
 
 	buf.WriteString("type gormProcedures struct {\n\tdb *gorm.DB\n}\n\n")
 	buf.WriteString("func NewProcedures(db *gorm.DB) Procedures {\n\treturn &gormProcedures{db: db}\n}\n\n")
 
-	for _, p := range procs {
+	for i, p := range procs {
 		funcName := fmt.Sprintf("%s_%s", strings.ToLower(p.Proc.Name), p.Hash)
-		fset := p.Proc.Pkg.Fset
-		funcSig, results := buildFuncSig(fset, p.Proc.Func.Type, pkgName)
+		ps := sigs[i]
+		results := ps.results
 
-		buf.WriteString(fmt.Sprintf("func (p *gormProcedures) %s%s {\n", p.Proc.Name, funcSig))
+		buf.WriteString(fmt.Sprintf("func (p *gormProcedures) %s%s {\n", p.Proc.Name, ps.sig))
 
-		// Build the argument list for CALL ...
-		var argNames []string
-		for _, field := range p.Proc.Func.Type.Params.List {
-			for _, name := range field.Names {
-				if name.Name != "ctx" {
-					argNames = append(argNames, name.Name)
-				}
-			}
+		dbExpr := "p.db"
+		if ps.ctxParam != "" {
+			dbExpr = fmt.Sprintf("p.db.WithContext(%s)", ps.ctxParam)
 		}
 
+		argNames := ps.argNames
 		callArgs := strings.Join(argNames, ", ")
 		qMarks := make([]string, len(argNames))
-		for i := range qMarks {
-			qMarks[i] = "?"
+		for j := range qMarks {
+			qMarks[j] = "?"
 		}
 		qMarksStr := strings.Join(qMarks, ", ")
 
@@ -152,48 +309,68 @@ func GenerateCode(pkgPath string, procs []GeneratedProc) ([]byte, error) {
 		}
 
 		if len(results) == 1 && results[0] == "error" {
-			buf.WriteString(fmt.Sprintf("\terr := p.db.WithContext(ctx).Exec(%s).Error\n", callStmt))
+			buf.WriteString(fmt.Sprintf("\terr := %s.Exec(%s).Error\n", dbExpr, callStmt))
 			buf.WriteString("\treturn err\n")
 		} else if len(results) == 2 && results[len(results)-1] == "error" {
 			resType := results[0]
 			buf.WriteString(fmt.Sprintf("\tvar result %s\n", resType))
-			buf.WriteString("\tif p.db != nil && p.db.Dialector != nil && p.db.Dialector.Name() == \"postgres\" {\n")
-			buf.WriteString(fmt.Sprintf("\t\terr := gormproc.Scan(p.db.WithContext(ctx).Raw(%s), &result)\n", selectStmt))
-			buf.WriteString("\t\treturn result, err\n")
-			buf.WriteString("\t}\n")
-			buf.WriteString(fmt.Sprintf("\terr := p.db.WithContext(ctx).Raw(%s).Scan(&result).Error\n", callStmt))
-			buf.WriteString("\treturn result, err\n")
+			if includePG && includeMySQL {
+				buf.WriteString("\tif p.db != nil && p.db.Dialector != nil && p.db.Dialector.Name() == \"postgres\" {\n")
+				buf.WriteString(fmt.Sprintf("\t\terr := gormproc.Scan(%s.Raw(%s), &result)\n", dbExpr, selectStmt))
+				buf.WriteString("\t\treturn result, err\n")
+				buf.WriteString("\t}\n")
+				buf.WriteString(fmt.Sprintf("\terr := %s.Raw(%s).Scan(&result).Error\n", dbExpr, callStmt))
+				buf.WriteString("\treturn result, err\n")
+			} else if includePG {
+				buf.WriteString(fmt.Sprintf("\terr := gormproc.Scan(%s.Raw(%s), &result)\n", dbExpr, selectStmt))
+				buf.WriteString("\treturn result, err\n")
+			} else {
+				buf.WriteString(fmt.Sprintf("\terr := %s.Raw(%s).Scan(&result).Error\n", dbExpr, callStmt))
+				buf.WriteString("\treturn result, err\n")
+			}
 		} else if len(results) > 2 && results[len(results)-1] == "error" {
 			var varNames []string
-			for i := 0; i < len(results)-1; i++ {
-				vName := fmt.Sprintf("result%d", i+1)
-				buf.WriteString(fmt.Sprintf("\tvar %s %s\n", vName, results[i]))
+			for j := 0; j < len(results)-1; j++ {
+				vName := fmt.Sprintf("result%d", j+1)
+				buf.WriteString(fmt.Sprintf("\tvar %s %s\n", vName, results[j]))
 				varNames = append(varNames, vName)
 			}
-			buf.WriteString("\tif p.db != nil && p.db.Dialector != nil && p.db.Dialector.Name() == \"postgres\" {\n")
-			buf.WriteString(fmt.Sprintf("\t\trows, err := p.db.WithContext(ctx).Raw(%s).Rows()\n", selectStmt))
-			buf.WriteString(fmt.Sprintf("\t\tif err != nil {\n\t\t\treturn %s, err\n\t\t}\n", strings.Join(varNames, ", ")))
-			buf.WriteString("\t\tdefer rows.Close()\n")
-			buf.WriteString(fmt.Sprintf("\t\terr = gormproc.ScanRows(rows, &%s)\n", varNames[0]))
-			for i := 1; i < len(varNames); i++ {
-				buf.WriteString("\t\tif rows.NextResultSet() {\n")
-				buf.WriteString(fmt.Sprintf("\t\t\t_ = gormproc.ScanRows(rows, &%s)\n", varNames[i]))
-				buf.WriteString("\t\t}\n")
+			writePGRows := func(indent string) {
+				buf.WriteString(fmt.Sprintf("%srows, err := %s.Raw(%s).Rows()\n", indent, dbExpr, selectStmt))
+				buf.WriteString(fmt.Sprintf("%sif err != nil {\n%s\treturn %s, err\n%s}\n", indent, indent, strings.Join(varNames, ", "), indent))
+				buf.WriteString(fmt.Sprintf("%sdefer rows.Close()\n", indent))
+				buf.WriteString(fmt.Sprintf("%serr = gormproc.ScanRows(rows, &%s)\n", indent, varNames[0]))
+				for j := 1; j < len(varNames); j++ {
+					buf.WriteString(fmt.Sprintf("%sif rows.NextResultSet() {\n", indent))
+					buf.WriteString(fmt.Sprintf("%s\t_ = gormproc.ScanRows(rows, &%s)\n", indent, varNames[j]))
+					buf.WriteString(fmt.Sprintf("%s}\n", indent))
+				}
+				buf.WriteString(fmt.Sprintf("%sreturn %s, err\n", indent, strings.Join(varNames, ", ")))
 			}
-			buf.WriteString(fmt.Sprintf("\t\treturn %s, err\n", strings.Join(varNames, ", ")))
-			buf.WriteString("\t}\n")
-			buf.WriteString(fmt.Sprintf("\trows, err := p.db.WithContext(ctx).Raw(%s).Rows()\n", callStmt))
-			buf.WriteString(fmt.Sprintf("\tif err != nil {\n\t\treturn %s, err\n\t}\n", strings.Join(varNames, ", ")))
-			buf.WriteString("\tdefer rows.Close()\n")
-			buf.WriteString(fmt.Sprintf("\terr = p.db.ScanRows(rows, &%s)\n", varNames[0]))
-			for i := 1; i < len(varNames); i++ {
-				buf.WriteString("\tif rows.NextResultSet() {\n")
-				buf.WriteString(fmt.Sprintf("\t\t_ = p.db.ScanRows(rows, &%s)\n", varNames[i]))
+			writeMySQLRows := func(indent string) {
+				buf.WriteString(fmt.Sprintf("%srows, err := %s.Raw(%s).Rows()\n", indent, dbExpr, callStmt))
+				buf.WriteString(fmt.Sprintf("%sif err != nil {\n%s\treturn %s, err\n%s}\n", indent, indent, strings.Join(varNames, ", "), indent))
+				buf.WriteString(fmt.Sprintf("%sdefer rows.Close()\n", indent))
+				buf.WriteString(fmt.Sprintf("%serr = p.db.ScanRows(rows, &%s)\n", indent, varNames[0]))
+				for j := 1; j < len(varNames); j++ {
+					buf.WriteString(fmt.Sprintf("%sif rows.NextResultSet() {\n", indent))
+					buf.WriteString(fmt.Sprintf("%s\t_ = p.db.ScanRows(rows, &%s)\n", indent, varNames[j]))
+					buf.WriteString(fmt.Sprintf("%s}\n", indent))
+				}
+				buf.WriteString(fmt.Sprintf("%sreturn %s, err\n", indent, strings.Join(varNames, ", ")))
+			}
+			if includePG && includeMySQL {
+				buf.WriteString("\tif p.db != nil && p.db.Dialector != nil && p.db.Dialector.Name() == \"postgres\" {\n")
+				writePGRows("\t\t")
 				buf.WriteString("\t}\n")
+				writeMySQLRows("\t")
+			} else if includePG {
+				writePGRows("\t")
+			} else {
+				writeMySQLRows("\t")
 			}
-			buf.WriteString(fmt.Sprintf("\treturn %s, err\n", strings.Join(varNames, ", ")))
 		} else {
-			buf.WriteString(fmt.Sprintf("\terr := p.db.WithContext(ctx).Exec(%s).Error\n", callStmt))
+			buf.WriteString(fmt.Sprintf("\terr := %s.Exec(%s).Error\n", dbExpr, callStmt))
 			buf.WriteString("\treturn err\n")
 		}
 		buf.WriteString("}\n\n")
@@ -202,10 +379,14 @@ func GenerateCode(pkgPath string, procs []GeneratedProc) ([]byte, error) {
 	for _, p := range procs {
 		baseName := strings.ToLower(p.Proc.Name)
 		fullName := fmt.Sprintf("%s_%s", baseName, p.Hash)
-		buf.WriteString(fmt.Sprintf("//go:embed %s.postgres.sql\n", fullName))
-		buf.WriteString(fmt.Sprintf("var sql_%s_pg string\n\n", fullName))
-		buf.WriteString(fmt.Sprintf("//go:embed %s.mysql.sql\n", fullName))
-		buf.WriteString(fmt.Sprintf("var sql_%s_my string\n\n", fullName))
+		if includePG {
+			buf.WriteString(fmt.Sprintf("//go:embed %s.postgres.sql\n", fullName))
+			buf.WriteString(fmt.Sprintf("var sql_%s_pg string\n\n", fullName))
+		}
+		if includeMySQL {
+			buf.WriteString(fmt.Sprintf("//go:embed %s.mysql.sql\n", fullName))
+			buf.WriteString(fmt.Sprintf("var sql_%s_my string\n\n", fullName))
+		}
 	}
 
 	buf.WriteString("var RegisteredProcedures = []gormproc.ProcedureMeta{\n")
@@ -216,8 +397,12 @@ func GenerateCode(pkgPath string, procs []GeneratedProc) ([]byte, error) {
 		buf.WriteString(fmt.Sprintf("\t\tBaseName: \"%s\",\n", baseName))
 		buf.WriteString(fmt.Sprintf("\t\tHash: \"%s\",\n", p.Hash))
 		buf.WriteString(fmt.Sprintf("\t\tFullName: \"%s\",\n", fullName))
-		buf.WriteString(fmt.Sprintf("\t\tPostgresSQL: sql_%s_pg,\n", fullName))
-		buf.WriteString(fmt.Sprintf("\t\tMySQLSQL: sql_%s_my,\n", fullName))
+		if includePG {
+			buf.WriteString(fmt.Sprintf("\t\tPostgresSQL: sql_%s_pg,\n", fullName))
+		}
+		if includeMySQL {
+			buf.WriteString(fmt.Sprintf("\t\tMySQLSQL: sql_%s_my,\n", fullName))
+		}
 		buf.WriteString("\t},\n")
 	}
 	buf.WriteString("}\n")

@@ -3,7 +3,7 @@ package transpiler
 import (
 	"go/ast"
 
-	"github.com/user/gormproc/pkg/parser"
+	"github.com/Zvezdan95/goproc/pkg/parser"
 )
 
 // CallGraphAnalyzer analyzes the AST of a procedure to find transaction blocks,

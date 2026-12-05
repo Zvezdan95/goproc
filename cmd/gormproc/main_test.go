@@ -1,0 +1,116 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCLIVersionFlag(t *testing.T) {
+	var out bytes.Buffer
+	if err := run([]string{"-version"}, &out); err != nil {
+		t.Fatalf("run(-version) failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "gormproc ") {
+		t.Fatalf("expected version output, got %q", out.String())
+	}
+}
+
+func TestCLIInvalidDialect(t *testing.T) {
+	var out bytes.Buffer
+	err := run([]string{"-dialect", "sqlite"}, &out)
+	if err == nil || !strings.Contains(err.Error(), "unsupported -dialect") {
+		t.Fatalf("expected unsupported dialect error, got %v", err)
+	}
+}
+
+func TestCleanStaleSQLFiles(t *testing.T) {
+	dir := t.TempDir()
+	files := []string{
+		"oldproc_00000000.mysql.sql",
+		"oldproc_00000000.postgres.sql",
+		"newproc_11111111.mysql.sql",
+		"handwritten.sql",
+		"procedures.go",
+	}
+	for _, f := range files {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("-- test"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	keep := map[string]bool{"newproc_11111111.mysql.sql": true}
+	if err := cleanStaleSQLFiles(dir, keep); err != nil {
+		t.Fatalf("cleanStaleSQLFiles failed: %v", err)
+	}
+
+	for _, stale := range []string{"oldproc_00000000.mysql.sql", "oldproc_00000000.postgres.sql"} {
+		if _, err := os.Stat(filepath.Join(dir, stale)); !os.IsNotExist(err) {
+			t.Errorf("expected stale file %s to be deleted", stale)
+		}
+	}
+	for _, preserved := range []string{"newproc_11111111.mysql.sql", "handwritten.sql", "procedures.go"} {
+		if _, err := os.Stat(filepath.Join(dir, preserved)); err != nil {
+			t.Errorf("expected file %s to be preserved, err=%v", preserved, err)
+		}
+	}
+}
+
+func TestCLIDialectAndOutPkgDerivation(t *testing.T) {
+	outDir := filepath.Join(t.TempDir(), "customprocs")
+	outFile := filepath.Join(outDir, "procedures.go")
+
+	// Seed a stale SQL file to verify -clean removes it automatically.
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	staleFile := filepath.Join(outDir, "stale_deadbeef.mysql.sql")
+	if err := os.WriteFile(staleFile, []byte("SELECT 1;"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	err := run([]string{
+		"-dir", "../../example/procedures",
+		"-out", outFile,
+		"-dialect", "mysql",
+	}, &out)
+	if err != nil {
+		t.Fatalf("run(mysql) failed: %v", err)
+	}
+
+	if _, err := os.Stat(staleFile); !os.IsNotExist(err) {
+		t.Errorf("expected stale file to be removed by -clean=true")
+	}
+
+	data, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatalf("failed to read generated file: %v", err)
+	}
+	code := string(data)
+	if !strings.Contains(code, "package customprocs") {
+		t.Errorf("expected package customprocs derived from output dir, got:\n%s", code[:min(len(code), 300)])
+	}
+	if strings.Contains(code, ".postgres.sql") {
+		t.Errorf("mysql-only generation must not embed .postgres.sql files")
+	}
+
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mysqlCount := 0
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".postgres.sql") {
+			t.Errorf("unexpected .postgres.sql file in mysql-only output: %s", e.Name())
+		}
+		if strings.HasSuffix(e.Name(), ".mysql.sql") {
+			mysqlCount++
+		}
+	}
+	if mysqlCount == 0 {
+		t.Errorf("expected generated .mysql.sql files in %s", outDir)
+	}
+}

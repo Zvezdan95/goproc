@@ -1,4 +1,4 @@
-module github.com/user/gormproc
+module github.com/Zvezdan95/goproc
 
 go 1.25.0
 

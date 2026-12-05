@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/user/gormproc/pkg/parser"
+	"github.com/Zvezdan95/goproc/pkg/parser"
 )
 
 type structAssocInfo struct {

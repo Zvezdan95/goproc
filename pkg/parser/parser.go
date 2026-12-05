@@ -111,6 +111,11 @@ func (p *Procedure) ResolveGenericCallType(call *ast.CallExpr) types.Type {
 	return nil
 }
 
+func isGormprocPkgPath(pkgPath string) bool {
+	return pkgPath == "github.com/Zvezdan95/goproc" ||
+		strings.HasSuffix(pkgPath, "/gormproc")
+}
+
 func isUserIndexablePkg(pkgPath string, rootPaths map[string]bool) bool {
 	if rootPaths[pkgPath] {
 		return true
@@ -118,7 +123,7 @@ func isUserIndexablePkg(pkgPath string, rootPaths map[string]bool) bool {
 	if pkgPath == "" {
 		return false
 	}
-	if pkgPath == "github.com/user/gormproc" || strings.HasPrefix(pkgPath, "gorm.io/") || strings.HasPrefix(pkgPath, "golang.org/") {
+	if isGormprocPkgPath(pkgPath) || strings.HasPrefix(pkgPath, "gorm.io/") || strings.HasPrefix(pkgPath, "golang.org/") {
 		return false
 	}
 	// Standard library packages do not contain a dot in the first path element

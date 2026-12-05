@@ -4,8 +4,8 @@ package gen
 import (
 	"context"
 	_ "embed"
-	"github.com/user/gormproc"
-	"github.com/user/gormproc/example/procedures"
+	gormproc "github.com/Zvezdan95/goproc"
+	"github.com/Zvezdan95/goproc/example/procedures"
 	"gorm.io/gorm"
 	"time"
 )

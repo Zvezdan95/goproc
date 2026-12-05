@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 

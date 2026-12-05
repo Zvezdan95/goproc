@@ -11,8 +11,8 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 
-	"github.com/user/gormproc"
-	"github.com/user/gormproc/example/gen"
+	"github.com/Zvezdan95/goproc"
+	"github.com/Zvezdan95/goproc/example/gen"
 )
 
 func main() {

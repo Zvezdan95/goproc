@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/user/gormproc/pkg/parser"
+	"github.com/Zvezdan95/goproc/pkg/parser"
 )
 
 func TestTranspilers(t *testing.T) {
@@ -261,7 +261,7 @@ func SprintfProc(ctx context.Context, id int64, name string) {
 	codeLastInsert := `package test
 import (
 	"context"
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 func LastInsertProc(ctx context.Context) {
@@ -289,7 +289,7 @@ func LastInsertProc(ctx context.Context) {
 	codeSubquery := `package test
 import (
 	"context"
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 func SubqueryProc(ctx context.Context, userID int64) {
@@ -357,7 +357,7 @@ func (s *BookService) Book(ctx context.Context, roundID string) (BookResult, err
 	codeInlined := `package test
 import (
 	"context"
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 )
 func InlinedProc(ctx context.Context, m_book string, m_flags uint64) {
 	if gormproc.JSONLength(m_book, "$") == 1 {
@@ -431,7 +431,7 @@ func CompositeProc(ctx context.Context, roundID string) (BookResult, error) {
 	codeSelectIntoErr := `package test
 import (
 	"context"
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 func SelectIntoErrProc(ctx context.Context, id int64) error {
@@ -533,7 +533,7 @@ func TestRecursiveInliningAndLoopFixes(t *testing.T) {
 
 import (
 	"context"
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 
@@ -718,7 +718,7 @@ func TestExternalFunctionMappingAndZeroValueSemantics(t *testing.T) {
 
 import (
 	"context"
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 
@@ -881,7 +881,7 @@ func TestCommentsMultilineFormattingSignalAndMultiResultSet(t *testing.T) {
 
 import (
 	"context"
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 
@@ -1011,7 +1011,7 @@ func TestPostgresRawQueryNormalizations(t *testing.T) {
 
 import (
 	"context"
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 
@@ -1080,7 +1080,7 @@ func TestPostgresReturnQueryTextTypeMatch(t *testing.T) {
 
 import (
 	"context"
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 
@@ -1129,7 +1129,7 @@ import (
 	"context"
 	"math"
 
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 
@@ -1486,7 +1486,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 
@@ -1752,7 +1752,7 @@ func TestPostgresPGToJsonbConversions(t *testing.T) {
 import (
 	"context"
 
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 
@@ -1909,7 +1909,7 @@ func TestIdiomaticGormQueryBuilderAndSelectInto(t *testing.T) {
 import (
 	"context"
 
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -2208,7 +2208,7 @@ func TestGormQueryBuilderEdgeCases(t *testing.T) {
 import (
 	"context"
 
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 
@@ -2420,7 +2420,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/user/gormproc"
+	"github.com/Zvezdan95/goproc"
 	"gorm.io/gorm"
 )
 

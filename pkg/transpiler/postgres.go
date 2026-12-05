@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/user/gormproc/pkg/parser"
+	"github.com/Zvezdan95/goproc/pkg/parser"
 )
 
 func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
