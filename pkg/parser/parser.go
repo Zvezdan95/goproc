@@ -26,24 +26,28 @@ type FuncInfo struct {
 // Program indexes all loaded user packages, functions/methods, and named types
 // to support recursive cross-function, cross-package, and interface call resolution.
 type Program struct {
-	Fset       *token.FileSet
-	Funcs      map[*types.Func]*FuncInfo
-	NamedTypes []*types.Named
+	Fset        *token.FileSet
+	Funcs       map[*types.Func]*FuncInfo
+	NamedTypes  []*types.Named
+	StructDecls map[*types.Named]*ast.StructType
 }
 
 // Procedure represents a parsed and validated gormproc procedure function.
 type Procedure struct {
-	Name              string
-	Func              *ast.FuncDecl
-	InlinedFunc       *ast.FuncDecl
-	File              *ast.File
-	Type              *types.Signature
-	Obj               *types.Func
-	Pkg               *packages.Package
-	Info              *types.Info
-	Fset              *token.FileSet
-	Program           *Program
-	ExternalCallNames map[*ast.CallExpr]string
+	Name                  string
+	Func                  *ast.FuncDecl
+	InlinedFunc           *ast.FuncDecl
+	File                  *ast.File
+	Type                  *types.Signature
+	Obj                   *types.Func
+	Pkg                   *packages.Package
+	Info                  *types.Info
+	Fset                  *token.FileSet
+	Program               *Program
+	ExternalCallNames     map[*ast.CallExpr]string
+	ExternalCallReturnAST map[*ast.CallExpr]ast.Expr
+	InlinedVarTypes       map[string]types.Type
+	ModelTableNames       map[*ast.CallExpr]string
 }
 
 // EffectiveFunc returns the recursively inlined FuncDecl if available, or the raw FuncDecl.
@@ -54,11 +58,31 @@ func (p *Procedure) EffectiveFunc() *ast.FuncDecl {
 	return p.Func
 }
 
-// ResolveCallName returns an explicit SQL procedure name (e.g. "pokermem.TriggerWinnerFeed2")
-// if the call targets a sub-procedure annotated with //gorm:proc, or "" otherwise.
+// ResolveCallName returns an explicit SQL procedure or function name (e.g. "appdb.NotifyOrderEvent")
+// if the call targets a sub-procedure or external function annotated with //gorm:proc or //gorm:func, or "" otherwise.
 func (p *Procedure) ResolveCallName(call *ast.CallExpr) string {
 	if p != nil && p.ExternalCallNames != nil {
 		if name, ok := p.ExternalCallNames[call]; ok {
+			return name
+		}
+	}
+	return ""
+}
+
+// ResolveCallReturnType returns the declared Go AST return type for a //gorm:func external call, or nil.
+func (p *Procedure) ResolveCallReturnType(call *ast.CallExpr) ast.Expr {
+	if p != nil && p.ExternalCallReturnAST != nil {
+		if typ, ok := p.ExternalCallReturnAST[call]; ok {
+			return typ
+		}
+	}
+	return nil
+}
+
+// ResolveModelTableName returns the resolved SQL table name for a tx.Model(...) call, or "".
+func (p *Procedure) ResolveModelTableName(call *ast.CallExpr) string {
+	if p != nil && p.ModelTableNames != nil {
+		if name, ok := p.ModelTableNames[call]; ok {
 			return name
 		}
 	}
@@ -113,7 +137,8 @@ func ParseDir(dir string) ([]*Procedure, error) {
 	}
 
 	prog := &Program{
-		Funcs: make(map[*types.Func]*FuncInfo),
+		Funcs:       make(map[*types.Func]*FuncInfo),
+		StructDecls: make(map[*types.Named]*ast.StructType),
 	}
 	if len(pkgs) > 0 {
 		prog.Fset = pkgs[0].Fset
@@ -141,6 +166,24 @@ func ParseDir(dir string) ([]*Procedure, error) {
 		}
 		for _, file := range p.Syntax {
 			for _, decl := range file.Decls {
+				if gd, ok := decl.(*ast.GenDecl); ok && gd.Tok == token.TYPE {
+					for _, spec := range gd.Specs {
+						ts, ok := spec.(*ast.TypeSpec)
+						if !ok {
+							continue
+						}
+						st, ok := ts.Type.(*ast.StructType)
+						if !ok {
+							continue
+						}
+						if tn, ok := p.TypesInfo.Defs[ts.Name].(*types.TypeName); ok && tn != nil {
+							if named, ok := tn.Type().(*types.Named); ok {
+								prog.StructDecls[named] = st
+							}
+						}
+					}
+					continue
+				}
 				funcDecl, ok := decl.(*ast.FuncDecl)
 				if !ok {
 					continue
@@ -183,16 +226,19 @@ func ParseDir(dir string) ([]*Procedure, error) {
 					}
 
 					procedures = append(procedures, &Procedure{
-						Name:              funcDecl.Name.Name,
-						Func:              funcDecl,
-						File:              file,
-						Type:              sig,
-						Obj:               obj,
-						Pkg:               pkg,
-						Info:              pkg.TypesInfo,
-						Fset:              pkg.Fset,
-						Program:           prog,
-						ExternalCallNames: make(map[*ast.CallExpr]string),
+						Name:                  funcDecl.Name.Name,
+						Func:                  funcDecl,
+						File:                  file,
+						Type:                  sig,
+						Obj:                   obj,
+						Pkg:                   pkg,
+						Info:                  pkg.TypesInfo,
+						Fset:                  pkg.Fset,
+						Program:               prog,
+						ExternalCallNames:     make(map[*ast.CallExpr]string),
+						ExternalCallReturnAST: make(map[*ast.CallExpr]ast.Expr),
+						InlinedVarTypes:       make(map[string]types.Type),
+						ModelTableNames:       make(map[*ast.CallExpr]string),
 					})
 				}
 			}
@@ -259,7 +305,8 @@ func ParseSource(files map[string]string) ([]*Procedure, error) {
 	}
 
 	prog := &Program{
-		Funcs: make(map[*types.Func]*FuncInfo),
+		Funcs:       make(map[*types.Func]*FuncInfo),
+		StructDecls: make(map[*types.Named]*ast.StructType),
 	}
 	if len(pkgs) > 0 {
 		prog.Fset = pkgs[0].Fset
@@ -286,6 +333,24 @@ func ParseSource(files map[string]string) ([]*Procedure, error) {
 		}
 		for _, file := range p.Syntax {
 			for _, decl := range file.Decls {
+				if gd, ok := decl.(*ast.GenDecl); ok && gd.Tok == token.TYPE {
+					for _, spec := range gd.Specs {
+						ts, ok := spec.(*ast.TypeSpec)
+						if !ok {
+							continue
+						}
+						st, ok := ts.Type.(*ast.StructType)
+						if !ok {
+							continue
+						}
+						if tn, ok := p.TypesInfo.Defs[ts.Name].(*types.TypeName); ok && tn != nil {
+							if named, ok := tn.Type().(*types.Named); ok {
+								prog.StructDecls[named] = st
+							}
+						}
+					}
+					continue
+				}
 				fd, ok := decl.(*ast.FuncDecl)
 				if !ok {
 					continue
@@ -323,16 +388,19 @@ func ParseSource(files map[string]string) ([]*Procedure, error) {
 					continue
 				}
 				procedures = append(procedures, &Procedure{
-					Name:              fd.Name.Name,
-					Func:              fd,
-					File:              file,
-					Type:              sig,
-					Obj:               fnObj,
-					Pkg:               pkg,
-					Info:              pkg.TypesInfo,
-					Fset:              pkg.Fset,
-					Program:           prog,
-					ExternalCallNames: make(map[*ast.CallExpr]string),
+					Name:                  fd.Name.Name,
+					Func:                  fd,
+					File:                  file,
+					Type:                  sig,
+					Obj:                   fnObj,
+					Pkg:                   pkg,
+					Info:                  pkg.TypesInfo,
+					Fset:                  pkg.Fset,
+					Program:               prog,
+					ExternalCallNames:     make(map[*ast.CallExpr]string),
+					ExternalCallReturnAST: make(map[*ast.CallExpr]ast.Expr),
+					InlinedVarTypes:       make(map[string]types.Type),
+					ModelTableNames:       make(map[*ast.CallExpr]string),
 				})
 			}
 		}

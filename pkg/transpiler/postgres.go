@@ -56,6 +56,31 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 		}
 	}
 
+	varCtx := collectProcVarContext(proc, fn, analysis, "postgres")
+	for varName, ls := range varCtx.LocalStructs {
+		for _, fi := range ls.Fields {
+			varSQLTypes[varName+"_"+fi.GoName] = fi.SQLType
+		}
+	}
+
+	declaredVars := make(map[string]bool)
+	declareStructField := func(varName string, fi structFieldInfo) {
+		flatName := varName + "_" + fi.GoName
+		if declaredVars[flatName] {
+			return
+		}
+		declaredVars[flatName] = true
+		localVarMap[flatName] = true
+		varSQLTypes[flatName] = fi.SQLType
+		def := ""
+		if !fi.IsPointer {
+			if zeroVal := defaultZeroValueForSQLType(fi.SQLType); zeroVal != "" {
+				def = " := " + zeroVal
+			}
+		}
+		varDecls.WriteString(fmt.Sprintf("\t%s %s%s;\n", "v_"+flatName, fi.SQLType, def))
+	}
+
 	var extractArg func(expr ast.Expr) string
 	extractArg = func(expr ast.Expr) string {
 		if expr == nil {
@@ -84,7 +109,7 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 			if strings.HasPrefix(e.Name, "cConst_") || strings.HasPrefix(e.Name, "eError_") {
 				return e.Name
 			}
-			if e.Name == "i" || e.Name == "m_i" || e.Name == "m_i2" || e.Name == "val" || e.Name == "absAmt" || e.Name == "fee" || e.Name == "jpCont" || e.Name == "mappedType" || e.Name == "amtNeg" || e.Name == "extAmount1" || e.Name == "extAmount2" || strings.HasPrefix(e.Name, "p_ext") {
+			if e.Name == "i" || e.Name == "m_i" || e.Name == "m_i2" || e.Name == "val" || e.Name == "absAmt" || e.Name == "fee" || e.Name == "mappedType" || e.Name == "amtNeg" || e.Name == "extAmount1" || e.Name == "extAmount2" || strings.HasPrefix(e.Name, "p_ext") {
 				return "v_" + e.Name
 			}
 			if strings.HasPrefix(e.Name, "i_") || strings.HasPrefix(e.Name, "io_") {
@@ -154,6 +179,19 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 			return x + " " + op + " " + y
 		case *ast.ParenExpr:
 			return "(" + extractArg(e.X) + ")"
+		case *ast.SelectorExpr:
+			if xId, ok := e.X.(*ast.Ident); ok {
+				if ls, ok := varCtx.LocalStructs[xId.Name]; ok {
+					if fi, ok := ls.FieldByGo[e.Sel.Name]; ok {
+						declareStructField(xId.Name, fi)
+					}
+					return "v_" + xId.Name + "_" + e.Sel.Name
+				}
+				if varCtx.ReturnVarNames[xId.Name] {
+					return "v_" + e.Sel.Name
+				}
+			}
+			return "v_" + e.Sel.Name
 		case *ast.CallExpr:
 			// 1. Go type cast
 			castTypes := map[string]bool{
@@ -335,30 +373,8 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 						return "LASTVAL()"
 					case "RowCount":
 						return "ROW_COUNT()"
-					case "CasinogameFeeCurrent":
-						return "pokermem.CasinogameFeeCurrent(" + extractArg(e.Args[0]) + ")"
-					case "CasinogameCalcJackpotContribution":
-						return "casinodb.Casinogame_calcJackpotContribution(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
 					case "JSONOverlaps":
 						return "((" + extractArg(e.Args[0]) + ")::jsonb ?| array[" + extractArg(e.Args[1]) + "])"
-					case "GlobHasBits":
-						return "pokermem.GlobHasBits(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonString":
-						return "pokermem.FromJson_string(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonStringOptional":
-						return "pokermem.FromJson_string_optional(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonInt64Optional":
-						return "pokermem.FromJson_int64_optional(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonArray":
-						return "pokermem.FromJson_array(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonObject":
-						return "pokermem.FromJson_object(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonInt64":
-						return "pokermem.FromJson_int64(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonUint64":
-						return "pokermem.FromJson_uint64(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonUint64Optional":
-						return "pokermem.FromJson_uint64_optional(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
 					case "Decimal", "JSON":
 						if len(e.Args) == 1 {
 							return extractArg(e.Args[0])
@@ -706,24 +722,23 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 
 	varComments := make(map[string]string)
 	returnFieldTypes := extractReturnStructFieldTypes(proc)
-	declaredVars := make(map[string]bool)
 	topLevelInitedVars := make(map[string]bool)
 	resVarTypes := make(map[string]string)
 	declareVar := func(name string, typeNode ast.Expr, valExpr ast.Expr) {
-		if declaredVars[name] || name == "res" || name == "err" || name == "_" || name == "tx" || isGormDBTypeExpr(typeNode) {
+		if declaredVars[name] || name == "res" || name == "err" || name == "_" || name == "tx" || isGormDBTypeExpr(typeNode) ||
+			varCtx.LocalStructs[name] != nil || varCtx.SliceVars[name] || (varCtx.ReturnVarNames[name] && varCtx.ReturnStruct != nil) {
 			return
 		}
 		declaredVars[name] = true
 		localVarMap[name] = true
 
-		typ := resolveSQLVarType(typeNode, valExpr, name, "postgres", varSQLTypes)
+		typ, isPtr := resolveSQLVarTypeWithProc(proc, typeNode, valExpr, name, "postgres", varSQLTypes)
 		if retTyp, ok := returnFieldTypes[name]; ok {
 			typ = retTyp
 		}
 		varSQLTypes[name] = typ
 		resVarTypes[name] = typ
 
-		_, isPtr := typeNode.(*ast.StarExpr)
 		isAddr := false
 		if u, ok := valExpr.(*ast.UnaryExpr); ok && u.Op == token.AND {
 			isAddr = true
@@ -759,11 +774,11 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 			case *ast.AssignStmt:
 				for _, l := range node.Lhs {
 					if sel, ok := l.(*ast.SelectorExpr); ok {
-						if xId, ok := sel.X.(*ast.Ident); ok && xId.Name == "res" {
+						if xId, ok := sel.X.(*ast.Ident); ok && (xId.Name == "res" || (varCtx.ReturnVarNames[xId.Name] && varCtx.ReturnStruct != nil)) {
 							hasResFieldAssignments = true
 							return false
 						}
-					} else if id, ok := l.(*ast.Ident); ok && id.Name == "res" && len(node.Rhs) > 0 {
+					} else if id, ok := l.(*ast.Ident); ok && (id.Name == "res" || (varCtx.ReturnVarNames[id.Name] && varCtx.ReturnStruct != nil)) && len(node.Rhs) > 0 {
 						if _, ok := node.Rhs[0].(*ast.CompositeLit); ok {
 							hasResFieldAssignments = true
 							return false
@@ -796,53 +811,30 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 		hasEmittedSelect = true
 	}
 	emitQuery := func(expr ast.Expr) bool {
-		if sel, ok := expr.(*ast.SelectorExpr); ok && sel.Sel.Name == "Error" {
-			expr = sel.X
-		}
-
-		call, ok := expr.(*ast.CallExpr)
-		if !ok {
+		pq := parseGormQueryChain(proc, expr, "postgres", varCtx, extractArg, declareStructField)
+		if pq == nil {
 			return false
 		}
-
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Scan" {
-			if innerCall, ok := sel.X.(*ast.CallExpr); ok {
-				call = innerCall
-			}
-		}
-
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Exec" || sel.Sel.Name == "Raw") {
-			if len(call.Args) > 0 {
-				if lit, ok := call.Args[0].(*ast.BasicLit); ok {
-					rawQuery := strings.Trim(lit.Value, "`\"")
-					isMultiline := strings.Contains(rawQuery, "\n")
-					query := rawQuery
-					for i := 1; i < len(call.Args); i++ {
-						query = strings.Replace(query, "?", extractArg(call.Args[i]), 1)
-					}
-					query = normalizeQueryForPostgres(query)
-					if isMultiline {
-						query = dedentSQL(query)
-					}
-					trimmedQuery := strings.TrimSpace(query)
-					queryUpper := strings.ToUpper(trimmedQuery)
-					if strings.HasPrefix(queryUpper, "SELECT") {
-						if len(resFields) > 0 || hasResFieldAssignments {
-							if len(resFields) > 0 && !emittedResSelect {
-								emitResFieldsSelect()
-							}
-							rest := strings.TrimSpace(trimmedQuery[len("SELECT"):])
-							bodyBuf.WriteString("PERFORM " + rest + ";\n")
-						} else {
-							bodyBuf.WriteString("RETURN QUERY " + trimmedQuery + ";\n")
-							hasEmittedSelect = true
-						}
-					} else {
-						bodyBuf.WriteString(query + ";\n")
-					}
-					return true
+		switch pq.Kind {
+		case gormQuerySelectInto:
+			emitPostgresSelectIntoQuery(&bodyBuf, pq.SQL, pq.IntoVars, pq.IsMultiline)
+			return true
+		case gormQuerySelectResult:
+			trimmedQuery := strings.TrimSpace(pq.SQL)
+			if len(resFields) > 0 || hasResFieldAssignments {
+				if len(resFields) > 0 && !emittedResSelect {
+					emitResFieldsSelect()
 				}
+				rest := strings.TrimSpace(trimmedQuery[len("SELECT"):])
+				bodyBuf.WriteString("PERFORM " + rest + ";\n")
+			} else {
+				bodyBuf.WriteString("RETURN QUERY " + trimmedQuery + ";\n")
+				hasEmittedSelect = true
 			}
+			return true
+		case gormQueryExec:
+			bodyBuf.WriteString(pq.SQL + ";\n")
+			return true
 		}
 		return false
 	}
@@ -983,6 +975,30 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 								val = vSpec.Values[0]
 							}
 							declareVar(name.Name, vSpec.Type, val)
+							if ls := varCtx.LocalStructs[name.Name]; ls != nil {
+								if val != nil {
+									litExpr := val
+									if u, ok := litExpr.(*ast.UnaryExpr); ok && u.Op == token.AND {
+										litExpr = u.X
+									}
+									if comp, ok := litExpr.(*ast.CompositeLit); ok {
+										for _, elt := range comp.Elts {
+											if kv, ok := elt.(*ast.KeyValueExpr); ok {
+												if keyId, ok := kv.Key.(*ast.Ident); ok {
+													if fi, ok := ls.FieldByGo[keyId.Name]; ok {
+														declareStructField(name.Name, fi)
+													}
+													bodyBuf.WriteString(fmt.Sprintf("v_%s_%s := %s;\n", name.Name, keyId.Name, extractArg(kv.Value)))
+												}
+											}
+										}
+									}
+								}
+								continue
+							}
+							if varCtx.SliceVars[name.Name] || (varCtx.ReturnVarNames[name.Name] && varCtx.ReturnStruct != nil) {
+								continue
+							}
 							if name.Name != "_" && name.Name != "res" && name.Name != "err" && name.Name != "tx" && !isGormDBTypeExpr(vSpec.Type) && val != nil {
 								if isNonLiteralVarInit(val) || len(loopStack) > 0 || !topLevelInitedVars[name.Name] {
 									bodyBuf.WriteString(fmt.Sprintf("v_%s := %s;\n", name.Name, extractArg(val)))
@@ -1044,7 +1060,26 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 					lhsExpr = star.X
 				}
 				if id, ok := lhsExpr.(*ast.Ident); ok {
-					if id.Name == "res" && len(s.Rhs) > 0 {
+					if ls := varCtx.LocalStructs[id.Name]; ls != nil && len(s.Rhs) > 0 {
+						rhsExpr := s.Rhs[0]
+						if u, ok := rhsExpr.(*ast.UnaryExpr); ok && u.Op == token.AND {
+							rhsExpr = u.X
+						}
+						if comp, ok := rhsExpr.(*ast.CompositeLit); ok {
+							for _, elt := range comp.Elts {
+								if kv, ok := elt.(*ast.KeyValueExpr); ok {
+									if keyId, ok := kv.Key.(*ast.Ident); ok {
+										if fi, ok := ls.FieldByGo[keyId.Name]; ok {
+											declareStructField(id.Name, fi)
+										}
+										bodyBuf.WriteString(fmt.Sprintf("v_%s_%s := %s;\n", id.Name, keyId.Name, extractArg(kv.Value)))
+									}
+								}
+							}
+							return
+						}
+					}
+					if (id.Name == "res" || (varCtx.ReturnVarNames[id.Name] && varCtx.ReturnStruct != nil)) && len(s.Rhs) > 0 {
 						if comp, ok := s.Rhs[0].(*ast.CompositeLit); ok {
 							for _, elt := range comp.Elts {
 								if kv, ok := elt.(*ast.KeyValueExpr); ok {
@@ -1075,20 +1110,31 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 					}
 				} else if sel, ok := lhsExpr.(*ast.SelectorExpr); ok {
 					fieldName := sel.Sel.Name
-					lhs = "v_" + fieldName
-					// Track struct result assignments (e.g. res.RoundID = ...)
-					if xId, ok := sel.X.(*ast.Ident); ok && xId.Name == "res" {
-						if !resFieldSet[fieldName] {
-							resFieldSet[fieldName] = true
-							resFields = append(resFields, fieldName)
-						}
-						if !declaredVars[fieldName] {
-							var rhs ast.Expr
-							if len(s.Rhs) > 0 {
-								rhs = s.Rhs[0]
+					if xId, ok := sel.X.(*ast.Ident); ok {
+						if ls := varCtx.LocalStructs[xId.Name]; ls != nil {
+							if fi, ok := ls.FieldByGo[fieldName]; ok {
+								declareStructField(xId.Name, fi)
 							}
-							declareVar(fieldName, nil, rhs)
+							lhs = "v_" + xId.Name + "_" + fieldName
+						} else {
+							lhs = "v_" + fieldName
+							// Track struct result assignments (e.g. res.RoundID = ...)
+							if xId.Name == "res" || (varCtx.ReturnVarNames[xId.Name] && varCtx.ReturnStruct != nil) {
+								if !resFieldSet[fieldName] {
+									resFieldSet[fieldName] = true
+									resFields = append(resFields, fieldName)
+								}
+								if !declaredVars[fieldName] {
+									var rhs ast.Expr
+									if len(s.Rhs) > 0 {
+										rhs = s.Rhs[0]
+									}
+									declareVar(fieldName, nil, rhs)
+								}
+							}
 						}
+					} else {
+						lhs = "v_" + fieldName
 					}
 				}
 			}
@@ -1106,53 +1152,6 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 							} else if sel.Sel.Name == "JSONLength" {
 								arg1 := extractArg(call.Args[0])
 								bodyBuf.WriteString(fmt.Sprintf("%s := jsonb_array_length((%s)::jsonb);\n", lhs, arg1))
-								return
-							} else if sel.Sel.Name == "FromJsonString" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("%s := pokermem.FromJson_string(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonStringOptional" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("%s := pokermem.FromJson_string_optional(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonArray" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("%s := pokermem.FromJson_array(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonObject" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("%s := pokermem.FromJson_object(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonInt64" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("%s := pokermem.FromJson_int64(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonInt64Optional" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("%s := pokermem.FromJson_int64_optional(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonUint64" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("%s := pokermem.FromJson_uint64(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonUint64Optional" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("%s := pokermem.FromJson_uint64_optional(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonDecimalOptionalNullable" {
-								out1 := "v_" + s.Lhs[0].(*ast.Ident).Name
-								out2 := "v_" + s.Lhs[1].(*ast.Ident).Name
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("CALL pokermem.FromJson_decimal_optional_nullable(%s, %s, %s, %s);\n", arg1, arg2, out1, out2))
 								return
 							} else if sel.Sel.Name == "RowCount" {
 								bodyBuf.WriteString(fmt.Sprintf("GET DIAGNOSTICS %s = ROW_COUNT;\n", lhs))
@@ -1301,8 +1300,8 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 				}
 			}
 
-			// If init handled a query/subprocedure and condition is standard error check, omit empty IF block
-			if handledInit && isErrCheck(s.Cond) && isBoilerplateErrorReturn(s.Body) && s.Else == nil {
+			// If init handled a query/subprocedure (or standalone err check) and condition is standard error check, omit empty IF block
+			if (handledInit || s.Init == nil) && isErrCheck(s.Cond) && isBoilerplateErrorReturn(s.Body) && s.Else == nil {
 				return
 			}
 
@@ -1384,7 +1383,7 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 					}
 				}
 				if idx == 0 && analysis != nil && analysis.ReturnsResult {
-					if id, ok := res.(*ast.Ident); !ok || (id.Name != "res" && id.Name != "nil" && id.Name != "err") {
+					if id, ok := res.(*ast.Ident); !ok || (id.Name != "res" && id.Name != "nil" && id.Name != "err" && !varCtx.SliceVars[id.Name] && !(varCtx.ReturnVarNames[id.Name] && varCtx.ReturnStruct != nil)) {
 						scalarRetExpr = extractArg(res)
 					}
 				}

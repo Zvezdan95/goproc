@@ -86,18 +86,18 @@ type SubProcService struct {
 	db *gorm.DB
 }
 
-//gorm:proc casinodb.Bonus_splitBet_Options
-func (s *SubProcService) Bonus_splitBet_Options(
-	balPlayer, balBonus, amount, rate float64,
+//gorm:proc billing.AllocatePaymentSplit
+func (s *SubProcService) AllocatePaymentSplit(
+	balPrimary, balCredit, amount, rate float64,
 	options int64,
-	outPlayer, outBonus *float64,
+	outPrimary, outCredit *float64,
 ) error {
 	return nil
 }
 
 // Inside a //gorm:procedure method:
-// Emits: CALL casinodb.Bonus_splitBet_Options(..., v_part_player, v_part_bonus);
-if err := s.subProc.Bonus_splitBet_Options(bal, bonusBal, amt, rate, opts, &partPlayer, &partBonus); err != nil {
+// Emits: CALL billing.AllocatePaymentSplit(..., v_part_primary, v_part_credit);
+if err := s.subProc.AllocatePaymentSplit(bal, creditBal, amt, rate, opts, &partPrimary, &partCredit); err != nil {
 	return err
 }
 ```

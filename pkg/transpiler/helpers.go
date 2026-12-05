@@ -178,6 +178,51 @@ func resolveSQLVarType(typeNode ast.Expr, valExpr ast.Expr, varName string, dial
 	return inferTypeFromExpr(valExpr, varName, dialect, knownTypes...)
 }
 
+func resolveSQLVarTypeWithProc(proc *parser.Procedure, typeNode ast.Expr, valExpr ast.Expr, varName string, dialect string, knownTypes map[string]string) (string, bool) {
+	_, isPtr := typeNode.(*ast.StarExpr)
+	if typeNode != nil {
+		if call, ok := valExpr.(*ast.CallExpr); ok && proc != nil {
+			if retAST := proc.ResolveCallReturnType(call); retAST != nil {
+				if _, retIsPtr := retAST.(*ast.StarExpr); retIsPtr {
+					isPtr = true
+				}
+				inner := retAST
+				if st, ok := inner.(*ast.StarExpr); ok {
+					inner = st.X
+				}
+				if sel, ok := inner.(*ast.SelectorExpr); ok && (sel.Sel.Name == "JSON" || sel.Sel.Name == "Decimal") {
+					return resolveSQLParamType(retAST, dialect), isPtr
+				}
+			}
+		}
+		return resolveSQLVarType(typeNode, valExpr, varName, dialect, knownTypes), isPtr
+	}
+	if call, ok := valExpr.(*ast.CallExpr); ok && proc != nil {
+		if retAST := proc.ResolveCallReturnType(call); retAST != nil {
+			_, retIsPtr := retAST.(*ast.StarExpr)
+			return resolveSQLParamType(retAST, dialect), retIsPtr
+		}
+	}
+	if t := inferConcreteTypeFromExpr(valExpr, dialect, knownTypes); t != "" {
+		if proc != nil && proc.InlinedVarTypes != nil {
+			if goT, ok := proc.InlinedVarTypes[varName]; ok {
+				_, isPtr = goT.(*types.Pointer)
+			}
+		}
+		return t, isPtr
+	}
+	if proc != nil && proc.InlinedVarTypes != nil {
+		if goT, ok := proc.InlinedVarTypes[varName]; ok && goT != nil {
+			_, isPtr = goT.(*types.Pointer)
+			if dialect == "postgres" {
+				return goTypeToPostgresSQL(goT), isPtr
+			}
+			return goTypeToMySQLSQL(goT, varName), isPtr
+		}
+	}
+	return inferTypeFromExpr(valExpr, varName, dialect, knownTypes), isPtr
+}
+
 func goTypeToPostgresSQL(t types.Type) string {
 	if t == nil {
 		return "TEXT"
@@ -1098,16 +1143,57 @@ func formatToConcat(format string, args []string, dialect ...string) string {
 	return "CONCAT(" + strings.Join(parts, ", ") + ")"
 }
 
-func isErrCheck(expr ast.Expr) bool {
-	if bin, ok := expr.(*ast.BinaryExpr); ok {
-		if bin.Op == token.NEQ {
-			if id, ok := bin.X.(*ast.Ident); ok && id.Name == "err" {
-				return true
+func isSingleErrGuard(expr ast.Expr) bool {
+	for {
+		if p, ok := expr.(*ast.ParenExpr); ok {
+			expr = p.X
+			continue
+		}
+		break
+	}
+	if bin, ok := expr.(*ast.BinaryExpr); ok && bin.Op == token.NEQ {
+		if id, ok := bin.X.(*ast.Ident); ok && id.Name == "err" {
+			return true
+		}
+		if id, ok := bin.Y.(*ast.Ident); ok && id.Name == "err" {
+			return true
+		}
+	}
+	if un, ok := expr.(*ast.UnaryExpr); ok && un.Op == token.NOT {
+		inner := un.X
+		for {
+			if p, ok := inner.(*ast.ParenExpr); ok {
+				inner = p.X
+				continue
 			}
-			if id, ok := bin.Y.(*ast.Ident); ok && id.Name == "err" {
-				return true
+			break
+		}
+		if call, ok := inner.(*ast.CallExpr); ok && len(call.Args) >= 1 {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Is" {
+				if pkgId, ok := sel.X.(*ast.Ident); ok && pkgId.Name == "errors" {
+					if arg0, ok := call.Args[0].(*ast.Ident); ok && arg0.Name == "err" {
+						return true
+					}
+				}
 			}
 		}
+	}
+	return false
+}
+
+func isErrCheck(expr ast.Expr) bool {
+	for {
+		if p, ok := expr.(*ast.ParenExpr); ok {
+			expr = p.X
+			continue
+		}
+		break
+	}
+	if isSingleErrGuard(expr) {
+		return true
+	}
+	if bin, ok := expr.(*ast.BinaryExpr); ok && bin.Op == token.LAND {
+		return isErrCheck(bin.X) && isErrCheck(bin.Y)
 	}
 	return false
 }
@@ -1216,6 +1302,17 @@ func inferConcreteTypeFromExpr(expr ast.Expr, dialect string, kt map[string]stri
 				return t
 			}
 		}
+	case *ast.SelectorExpr:
+		if kt != nil {
+			if xId, ok := e.X.(*ast.Ident); ok {
+				if t, ok := kt[xId.Name+"_"+e.Sel.Name]; ok && t != "" {
+					return t
+				}
+			}
+			if t, ok := kt[e.Sel.Name]; ok && t != "" {
+				return t
+			}
+		}
 	case *ast.ParenExpr:
 		return inferConcreteTypeFromExpr(e.X, dialect, kt)
 	case *ast.StarExpr:
@@ -1259,11 +1356,11 @@ func inferConcreteTypeFromExpr(expr ast.Expr, dialect string, kt map[string]stri
 			}
 		} else if sel, ok := callFun.(*ast.SelectorExpr); ok {
 			switch sel.Sel.Name {
-			case "FromJsonInt64", "FromJsonInt64Optional", "FromJsonUint64", "FromJsonUint64Optional", "JSONLength", "LastInsertID",
+			case "JSONLength", "LastInsertID",
 				"Mod", "BitCount", "CharLength", "ByteLength", "FindInSet", "Locate",
 				"DateDiff", "TimestampDiff", "UnixTimestamp", "RowCount":
 				return intType
-			case "FromJsonString", "FromJsonStringOptional", "JSONExtractString", "FromJsonArray", "FromJsonObject", "Now", "GlobConvAccountType2Currency",
+			case "JSONExtractString", "Now",
 				"JSONArrayAppend", "JSONMergePreserve", "JSONObject", "JSONArray", "JSONSet", "JSONInsert", "JSONReplace", "JSONRemove",
 				"JSONKeys", "JSONQuote", "JSONUnquote", "JSONExtract", "JSONType", "JSONSearch",
 				"Concat", "ConcatWS", "Lower", "Upper", "Trim", "LTrim", "RTrim", "TrimTrailing", "TrimLeading",
@@ -1271,10 +1368,10 @@ func inferConcreteTypeFromExpr(expr ast.Expr, dialect string, kt map[string]stri
 				"DateFormat", "DateAdd", "DateSub", "FromUnixTime", "CurDate", "UTCDate", "UTCTimestamp",
 				"UUID", "MD5", "SHA2", "Sprintf", "IfNullString", "JSON":
 				return strType
-			case "JSONExtractFloat64", "CasinogameCalcJackpotContribution", "CasinogameFeeCurrent",
+			case "JSONExtractFloat64",
 				"Abs", "Round", "Floor", "Ceil", "Pow", "Rand", "Decimal":
 				return floatType
-			case "GlobHasBits", "JSONOverlaps", "JSONContains", "JSONContainsPath", "JSONValid":
+			case "JSONOverlaps", "JSONContains", "JSONContainsPath", "JSONValid":
 				return "BOOLEAN"
 			case "If":
 				for i := 1; i < len(e.Args); i++ {
@@ -1496,57 +1593,7 @@ func emitPostgresSelectInto(bodyBuf *bytes.Buffer, call *ast.CallExpr, extractAr
 		outs = append(outs, extractArg(outArg))
 	}
 
-	idxFrom := findTopLevelFrom(query)
-	var selectPart, fromPart string
-	if idxFrom == -1 {
-		selectPart = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";"))
-		fromPart = ""
-	} else {
-		selectPart = strings.TrimSpace(query[:idxFrom])
-		fromPart = strings.TrimSpace(query[idxFrom:])
-		if strings.EqualFold(strings.TrimSuffix(fromPart, ";"), "FROM dual") {
-			fromPart = ""
-		}
-	}
-
-	var selectStmt string
-	if fromPart == "" {
-		if isMultiline {
-			selectStmt = fmt.Sprintf("%s\nINTO %s;", selectPart, strings.Join(outs, ", "))
-		} else {
-			selectStmt = fmt.Sprintf("%s INTO %s;", selectPart, strings.Join(outs, ", "))
-		}
-	} else if isMultiline {
-		selectStmt = fmt.Sprintf("%s\nINTO %s\n%s;", selectPart, strings.Join(outs, ", "), fromPart)
-	} else {
-		selectStmt = fmt.Sprintf("%s INTO %s %s;", selectPart, strings.Join(outs, ", "), fromPart)
-	}
-
-	if len(outs) == 0 {
-		if fromPart == "" {
-			bodyBuf.WriteString(fmt.Sprintf("%s;\n", selectPart))
-		} else if isMultiline {
-			bodyBuf.WriteString(fmt.Sprintf("%s\n%s;\n", selectPart, fromPart))
-		} else {
-			bodyBuf.WriteString(fmt.Sprintf("%s %s;\n", selectPart, fromPart))
-		}
-		return true
-	}
-
-	bodyBuf.WriteString("DECLARE\n")
-	for i, outVar := range outs {
-		bodyBuf.WriteString(fmt.Sprintf("\t_prev_%d %s%%TYPE := %s;\n", i, outVar, outVar))
-	}
-	bodyBuf.WriteString("BEGIN\n")
-	for _, line := range strings.Split(selectStmt, "\n") {
-		bodyBuf.WriteString("\t" + line + "\n")
-	}
-	bodyBuf.WriteString("\tIF NOT FOUND THEN\n")
-	for i, outVar := range outs {
-		bodyBuf.WriteString(fmt.Sprintf("\t\t%s := _prev_%d;\n", outVar, i))
-	}
-	bodyBuf.WriteString("\tEND IF;\n")
-	bodyBuf.WriteString("END;\n")
+	emitPostgresSelectIntoQuery(bodyBuf, query, outs, isMultiline)
 	return true
 }
 

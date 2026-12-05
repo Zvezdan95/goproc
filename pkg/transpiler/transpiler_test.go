@@ -363,7 +363,7 @@ func InlinedProc(ctx context.Context, m_book string, m_flags uint64) {
 	if gormproc.JSONLength(m_book, "$") == 1 {
 		_ = m_book
 	}
-	if pokermem.GlobHasBits(m_flags, 16) != 0 {
+	if appdb.HasFlags(m_flags, 16) != 0 {
 		_ = m_flags
 	}
 }`
@@ -375,8 +375,8 @@ func InlinedProc(ctx context.Context, m_book string, m_flags uint64) {
 	if !strings.Contains(myInlined, "IF JSON_LENGTH(p_m_book, \"$\") = 1 THEN") {
 		t.Errorf("MySQL inlined JSONLength failed. Got:\n%s", myInlined)
 	}
-	if !strings.Contains(myInlined, "IF pokermem.GlobHasBits(p_m_flags, 16) != 0 THEN") {
-		t.Errorf("MySQL inlined GlobHasBits failed. Got:\n%s", myInlined)
+	if !strings.Contains(myInlined, "IF appdb.HasFlags(p_m_flags, 16) != 0 THEN") {
+		t.Errorf("MySQL inlined HasFlags failed. Got:\n%s", myInlined)
 	}
 	pgInlined, err := ToPostgres(procInlined, "h8")
 	if err != nil {
@@ -385,8 +385,8 @@ func InlinedProc(ctx context.Context, m_book string, m_flags uint64) {
 	if !strings.Contains(pgInlined, "IF jsonb_array_length((p_m_book)::jsonb) = 1 THEN") {
 		t.Errorf("Postgres inlined JSONLength failed. Got:\n%s", pgInlined)
 	}
-	if !strings.Contains(pgInlined, "IF pokermem.GlobHasBits(p_m_flags, 16) != 0 THEN") {
-		t.Errorf("Postgres inlined GlobHasBits failed. Got:\n%s", pgInlined)
+	if !strings.Contains(pgInlined, "IF appdb.HasFlags(p_m_flags, 16) != 0 THEN") {
+		t.Errorf("Postgres inlined HasFlags failed. Got:\n%s", pgInlined)
 	}
 
 	// 9. Composite literal struct assignment (res = BookResult{...})
@@ -546,9 +546,14 @@ type ExtSubProcs struct {
 	gormproc.BaseService
 }
 
-//gorm:proc pokermem.TriggerWinnerFeed2
-func (e *ExtSubProcs) TriggerWinnerFeed2(userID int64, amount float64) error {
+//gorm:proc appdb.NotifyOrderEvent
+func (e *ExtSubProcs) NotifyOrderEvent(userID int64, amount float64) error {
 	return nil
+}
+
+//gorm:func appdb.ParseJsonInt64
+func (e *ExtSubProcs) ParseJsonInt64(doc gormproc.JSON, path string) int64 {
+	return 0
 }
 
 type LeafTaxCalculator interface {
@@ -613,7 +618,7 @@ func (s *GameService) SettleBatch(ctx context.Context, userID int64, payload gor
 
 		var idx int64
 		for idx = 0; idx < count; idx++ {
-			kind := gormproc.FromJsonInt64(payload, "$[0]")
+			kind := s.ext.ParseJsonInt64(payload, "$[0]")
 			switch kind {
 			case 0:
 				continue
@@ -629,7 +634,7 @@ func (s *GameService) SettleBatch(ctx context.Context, userID int64, payload gor
 			processed++
 		}
 
-		if err := s.ext.TriggerWinnerFeed2(userID, bal); err != nil {
+		if err := s.ext.NotifyOrderEvent(userID, bal); err != nil {
 			return err
 		}
 
@@ -671,7 +676,7 @@ func (s *GameService) SettleBatch(ctx context.Context, userID int64, payload gor
 	if !strings.Contains(mySQL, "INTO v_bal FROM accounts WHERE id = p_userID;") {
 		t.Errorf("MySQL missing pointer out-param substitution INTO v_bal:\n%s", mySQL)
 	}
-	if !strings.Contains(mySQL, "CALL pokermem.TriggerWinnerFeed2(p_userID, v_bal);") {
+	if !strings.Contains(mySQL, "CALL appdb.NotifyOrderEvent(p_userID, v_bal);") {
 		t.Errorf("MySQL missing schema-qualified external procedure CALL:\n%s", mySQL)
 	}
 	// 4. Loop label, pre-continue increment, ITERATE, and LEAVE
@@ -721,14 +726,29 @@ type ExtSubProc struct {
 	gormproc.BaseService
 }
 
-//gorm:func pokermem.CustomFeeFn
-func (s *ExtSubProc) CustomFeeFn(cgID int64) float64 {
+//gorm:func appdb.CustomFeeFn
+func (s *ExtSubProc) CustomFeeFn(orderID int64) float64 {
 	return 0
 }
 
-//gorm:func casinodb.StandaloneCalcFn
+//gorm:func ledger.StandaloneCalcFn
 func standaloneCalcFn(a float64, b float64) float64 {
 	return 0
+}
+
+//gorm:func appdb.ParseJsonObject
+func (s *ExtSubProc) ParseJsonObject(doc gormproc.JSON, path string) gormproc.JSON {
+	return "{}"
+}
+
+//gorm:func appdb.ParseJsonUint64Optional
+func (s *ExtSubProc) ParseJsonUint64Optional(doc gormproc.JSON, path string) *uint64 {
+	return nil
+}
+
+//gorm:func appdb.HasFlags
+func (s *ExtSubProc) HasFlags(flags uint64, mask uint64) bool {
+	return false
 }
 
 type Svc struct {
@@ -737,7 +757,7 @@ type Svc struct {
 }
 
 //gorm:procedure
-func (s *Svc) CheckRound(ctx context.Context, roundID int64, amount float64) error {
+func (s *Svc) CheckRound(ctx context.Context, roundID int64, amount float64, payload gormproc.JSON) error {
 	var tx *gorm.DB
 	var m_round_id int64
 	var m_amount float64
@@ -751,14 +771,18 @@ func (s *Svc) CheckRound(ctx context.Context, roundID int64, amount float64) err
 		return nil
 	}
 
-	fee := gormproc.CasinogameFeeCurrent(m_round_id)
-	jp := gormproc.CasinogameCalcJackpotContribution(fee, m_amount)
 	custom := s.sub.CustomFeeFn(m_round_id)
-	ext := standaloneCalcFn(custom, jp)
+	ext := standaloneCalcFn(custom, m_amount)
+	obj := s.sub.ParseJsonObject(payload, "$.meta")
+	optNum := s.sub.ParseJsonUint64Optional(payload, "$.opt")
+	hasBit := s.sub.HasFlags(uint64(m_round_id), 16)
 
-	tx.Exec("UPDATE rounds SET jp = ? WHERE id = ?", ext, m_round_id)
+	tx.Exec("UPDATE rounds SET total = ? WHERE id = ?", ext, m_round_id)
 	_ = m_flag
 	_ = m_note
+	_ = obj
+	_ = optNum
+	_ = hasBit
 	return nil
 }
 `
@@ -774,18 +798,21 @@ func (s *Svc) CheckRound(ctx context.Context, roundID int64, amount float64) err
 	if err != nil {
 		t.Fatalf("ToMySQL failed: %v", err)
 	}
-	// 1. Exact DB function names
-	if !strings.Contains(mySQL, "pokermem.CasinogameFeeCurrent(v_m_round_id)") {
-		t.Errorf("MySQL expected pokermem.CasinogameFeeCurrent, got:\n%s", mySQL)
+	// 1. Exact DB function names & automatic //gorm:func return-type inference
+	if !strings.Contains(mySQL, "appdb.CustomFeeFn(v_m_round_id)") {
+		t.Errorf("MySQL expected //gorm:func appdb.CustomFeeFn to preserve exact name, got:\n%s", mySQL)
 	}
-	if !strings.Contains(mySQL, "casinodb.Casinogame_calcJackpotContribution(v_fee, v_m_amount)") {
-		t.Errorf("MySQL expected casinodb.Casinogame_calcJackpotContribution, got:\n%s", mySQL)
+	if !strings.Contains(mySQL, "ledger.StandaloneCalcFn(v_custom, v_m_amount)") {
+		t.Errorf("MySQL expected //gorm:func ledger.StandaloneCalcFn to preserve exact name, got:\n%s", mySQL)
 	}
-	if !strings.Contains(mySQL, "pokermem.CustomFeeFn(v_m_round_id)") {
-		t.Errorf("MySQL expected //gorm:func pokermem.CustomFeeFn to preserve exact name, got:\n%s", mySQL)
+	if !strings.Contains(mySQL, "appdb.ParseJsonObject(p_payload, \"$.meta\")") || !strings.Contains(mySQL, "DECLARE v_obj JSON;") {
+		t.Errorf("MySQL expected //gorm:func ParseJsonObject with JSON type inference, got:\n%s", mySQL)
 	}
-	if !strings.Contains(mySQL, "casinodb.StandaloneCalcFn(v_custom, v_jp)") {
-		t.Errorf("MySQL expected //gorm:func casinodb.StandaloneCalcFn to preserve exact name, got:\n%s", mySQL)
+	if !strings.Contains(mySQL, "appdb.ParseJsonUint64Optional(p_payload, \"$.opt\")") || !strings.Contains(mySQL, "DECLARE v_optNum BIGINT;") {
+		t.Errorf("MySQL expected //gorm:func ParseJsonUint64Optional with nullable BIGINT inference, got:\n%s", mySQL)
+	}
+	if !strings.Contains(mySQL, "appdb.HasFlags(v_m_round_id, 16)") || !strings.Contains(mySQL, "DECLARE v_hasBit BOOLEAN DEFAULT FALSE;") {
+		t.Errorf("MySQL expected //gorm:func HasFlags with BOOLEAN inference, got:\n%s", mySQL)
 	}
 	// 2. Zero-value initialization
 	for _, decl := range []string{
@@ -793,6 +820,8 @@ func (s *Svc) CheckRound(ctx context.Context, roundID int64, amount float64) err
 		"DECLARE v_m_amount DOUBLE DEFAULT 0;",
 		"DECLARE v_m_flag BOOLEAN DEFAULT FALSE;",
 		"DECLARE v_m_note TEXT DEFAULT '';",
+		"DECLARE v_custom DOUBLE DEFAULT 0;",
+		"DECLARE v_ext DOUBLE DEFAULT 0;",
 	} {
 		if !strings.Contains(mySQL, decl) {
 			t.Errorf("MySQL missing zero-value declaration %q. Got:\n%s", decl, mySQL)
@@ -803,18 +832,21 @@ func (s *Svc) CheckRound(ctx context.Context, roundID int64, amount float64) err
 	if err != nil {
 		t.Fatalf("ToPostgres failed: %v", err)
 	}
-	// 1. Exact DB function names
-	if !strings.Contains(pgSQL, "pokermem.CasinogameFeeCurrent(v_m_round_id)") {
-		t.Errorf("Postgres expected pokermem.CasinogameFeeCurrent, got:\n%s", pgSQL)
+	// 1. Exact DB function names & automatic //gorm:func return-type inference
+	if !strings.Contains(pgSQL, "appdb.CustomFeeFn(v_m_round_id)") {
+		t.Errorf("Postgres expected //gorm:func appdb.CustomFeeFn to preserve exact name, got:\n%s", pgSQL)
 	}
-	if !strings.Contains(pgSQL, "casinodb.Casinogame_calcJackpotContribution(v_fee, v_m_amount)") {
-		t.Errorf("Postgres expected casinodb.Casinogame_calcJackpotContribution, got:\n%s", pgSQL)
+	if !strings.Contains(pgSQL, "ledger.StandaloneCalcFn(v_custom, v_m_amount)") {
+		t.Errorf("Postgres expected //gorm:func ledger.StandaloneCalcFn to preserve exact name, got:\n%s", pgSQL)
 	}
-	if !strings.Contains(pgSQL, "pokermem.CustomFeeFn(v_m_round_id)") {
-		t.Errorf("Postgres expected //gorm:func pokermem.CustomFeeFn to preserve exact name, got:\n%s", pgSQL)
+	if !strings.Contains(pgSQL, "appdb.ParseJsonObject(p_payload, '$.meta')") || !strings.Contains(pgSQL, "v_obj TEXT := '';") {
+		t.Errorf("Postgres expected //gorm:func ParseJsonObject with TEXT type inference, got:\n%s", pgSQL)
 	}
-	if !strings.Contains(pgSQL, "casinodb.StandaloneCalcFn(v_custom, v_jp)") {
-		t.Errorf("Postgres expected //gorm:func casinodb.StandaloneCalcFn to preserve exact name, got:\n%s", pgSQL)
+	if !strings.Contains(pgSQL, "appdb.ParseJsonUint64Optional(p_payload, '$.opt')") || !strings.Contains(pgSQL, "v_optNum BIGINT;") {
+		t.Errorf("Postgres expected //gorm:func ParseJsonUint64Optional with nullable BIGINT inference, got:\n%s", pgSQL)
+	}
+	if !strings.Contains(pgSQL, "appdb.HasFlags(v_m_round_id, 16)") || !strings.Contains(pgSQL, "v_hasBit BOOLEAN := FALSE;") {
+		t.Errorf("Postgres expected //gorm:func HasFlags with BOOLEAN inference, got:\n%s", pgSQL)
 	}
 	// 2. Zero-value initialization
 	for _, decl := range []string{
@@ -822,6 +854,8 @@ func (s *Svc) CheckRound(ctx context.Context, roundID int64, amount float64) err
 		"v_m_amount NUMERIC := 0;",
 		"v_m_flag BOOLEAN := FALSE;",
 		"v_m_note TEXT := '';",
+		"v_custom NUMERIC := 0;",
+		"v_ext NUMERIC := 0;",
 	} {
 		if !strings.Contains(pgSQL, decl) {
 			t.Errorf("Postgres missing zero-value declaration %q. Got:\n%s", decl, pgSQL)
@@ -859,7 +893,7 @@ type SubSvc struct {
 	gormproc.BaseService
 }
 
-//gorm:proc casinodb.BigSubProc
+//gorm:proc ledger.BigSubProc
 func (s *SubSvc) BigSubProc(a int64, b int64, c int64, d int64, e int64) error {
 	return nil
 }
@@ -939,7 +973,7 @@ func (s *Svc2) BookMulti(ctx context.Context, roundID int64, actionType int64, t
 		"INTO v_foundID, v_bal\n\tFROM rounds\n\tWHERE id = p_roundID;",
 		"SIGNAL SQLSTATE '45000' SET\n\t\t\tMYSQL_ERRNO = 10001,\n\t\t\tMESSAGE_TEXT = \"round not found\";",
 		"-- Bet action\n\t\tWHEN 1 THEN",
-		"CALL casinodb.BigSubProc(\n\t\tp_roundID,\n\t\tp_actionType,\n\t\t3,\n\t\t4,\n\t\t5\n\t);",
+		"CALL ledger.BigSubProc(\n\t\tp_roundID,\n\t\tp_actionType,\n\t\t3,\n\t\t4,\n\t\t5\n\t);",
 		"SELECT v_Balance AS Balance;",
 		"SELECT id, status FROM trans WHERE round_id = p_roundID;",
 		"COMMIT AND NO CHAIN;",
@@ -959,7 +993,7 @@ func (s *Svc2) BookMulti(ctx context.Context, roundID int64, actionType int64, t
 		"-- Fetch round details",
 		"RAISE EXCEPTION 'round not found' USING ERRCODE = '45000';",
 		"-- Bet action",
-		"CALL casinodb.BigSubProc(",
+		"CALL ledger.BigSubProc(",
 		"PERFORM id, status FROM trans WHERE round_id = p_roundID;",
 		"RETURN QUERY SELECT v_Balance AS Balance;",
 	} {
@@ -994,8 +1028,8 @@ func (s *NormSvc) NormalizeProc(ctx context.Context, playerID int64, payload str
 	var cnt int64
 	var extVal string
 
-	gormproc.SelectInto(tx, "SELECT ACC_iID FROM pokermem.tbl_account USE INDEX(idx_ACC_PLY_ACP) WHERE ACC_PLY_iID = ?", playerID, &accID)
-	gormproc.SelectInto(tx, "SELECT JSON_ARRAYAGG(id) FROM items WHERE player_id = ? ORDER BY id", playerID, &idsJSON)
+	gormproc.SelectInto(tx, "SELECT account_id FROM appdb.accounts USE INDEX(idx_accounts_user_id) WHERE user_id = ?", playerID, &accID)
+	gormproc.SelectInto(tx, "SELECT JSON_ARRAYAGG(id) FROM items WHERE user_id = ? ORDER BY id", playerID, &idsJSON)
 	gormproc.SelectInto(tx, "SELECT CAST(JSON_EXTRACT(?, '$.count') AS UNSIGNED), JSON_LENGTH(?) FROM dual", payload, payload, &cnt, &extVal)
 	return nil
 }
@@ -1012,13 +1046,13 @@ func (s *NormSvc) NormalizeProc(ctx context.Context, playerID int64, payload str
 	if err != nil {
 		t.Fatalf("ToMySQL failed: %v", err)
 	}
-	if !strings.Contains(mySQL, "FROM pokermem.tbl_account USE INDEX(idx_ACC_PLY_ACP) WHERE") {
+	if !strings.Contains(mySQL, "FROM appdb.accounts USE INDEX(idx_accounts_user_id) WHERE") {
 		t.Errorf("MySQL should preserve USE INDEX hint, got:\n%s", mySQL)
 	}
 	if !strings.Contains(mySQL, "DECLARE CONTINUE HANDLER FOR NOT FOUND BEGIN END;") {
 		t.Errorf("MySQL missing CONTINUE HANDLER FOR NOT FOUND for SelectInto, got:\n%s", mySQL)
 	}
-	if !strings.Contains(mySQL, "SELECT JSON_ARRAYAGG(id) INTO v_idsJSON FROM items WHERE player_id = p_playerID;") {
+	if !strings.Contains(mySQL, "SELECT JSON_ARRAYAGG(id) INTO v_idsJSON FROM items WHERE user_id = p_playerID;") {
 		t.Errorf("MySQL should strip trailing ORDER BY on JSON_ARRAYAGG without GROUP BY, got:\n%s", mySQL)
 	}
 
@@ -1027,8 +1061,8 @@ func (s *NormSvc) NormalizeProc(ctx context.Context, playerID int64, payload str
 		t.Fatalf("ToPostgres failed: %v", err)
 	}
 	for _, want := range []string{
-		"FROM pokermem.tbl_account WHERE ACC_PLY_iID = p_playerID;",
-		"SELECT jsonb_agg(id ORDER BY id)::text INTO v_idsJSON FROM items WHERE player_id = p_playerID;",
+		"FROM appdb.accounts WHERE user_id = p_playerID;",
+		"SELECT jsonb_agg(id ORDER BY id)::text INTO v_idsJSON FROM items WHERE user_id = p_playerID;",
 		"CAST((jsonb_path_query_first((p_payload)::jsonb, ('$.count')::jsonpath) #>> '{}') AS BIGINT)",
 		"jsonb_array_length((p_payload)::jsonb)",
 	} {
@@ -1273,7 +1307,7 @@ func (s *BuiltinSvc) ExerciseAllBuiltins(ctx context.Context, doc gormproc.JSON,
 		`DECLARE v_condVal DOUBLE DEFAULT 0;`,
 		`DECLARE v_ifNullVal BIGINT DEFAULT 0;`,
 		`DECLARE v_coalVal BIGINT DEFAULT 0;`,
-		`DECLARE v_nullIfVal DOUBLE DEFAULT 0;`,
+		`DECLARE v_nullIfVal DOUBLE;`,
 		`DECLARE v_greatVal DOUBLE DEFAULT 0;`,
 		`DECLARE v_leastVal DOUBLE DEFAULT 0;`,
 		`DECLARE v_declInit DOUBLE DEFAULT 0;`,
@@ -1363,7 +1397,7 @@ func (s *BuiltinSvc) ExerciseAllBuiltins(ctx context.Context, doc gormproc.JSON,
 		`v_condVal NUMERIC := 0;`,
 		`v_ifNullVal BIGINT := 0;`,
 		`v_coalVal BIGINT := 0;`,
-		`v_nullIfVal NUMERIC := 0;`,
+		`v_nullIfVal NUMERIC;`,
 		`v_greatVal NUMERIC := 0;`,
 		`v_leastVal NUMERIC := 0;`,
 		`v_declInit NUMERIC := 0;`,
@@ -1457,8 +1491,8 @@ import (
 )
 
 type AddItemResult struct {
-	ExtID        string ` + "`gorm:\"column:extId\"`" + `
-	CasinogameID uint32 ` + "`gorm:\"column:casinogameId\"`" + `
+	ExtID  string ` + "`gorm:\"column:extId\"`" + `
+	ItemID uint32 ` + "`gorm:\"column:itemId\"`" + `
 }
 
 type SanityResult struct {
@@ -1467,13 +1501,27 @@ type SanityResult struct {
 	Warnings gormproc.JSON ` + "`gorm:\"column:o_warnings\"`" + `
 }
 
+type ExtJsonFuncs struct {
+	gormproc.BaseService
+}
+
+//gorm:func appdb.ParseJsonObject
+func (e *ExtJsonFuncs) ParseJsonObject(doc gormproc.JSON, path string) gormproc.JSON { return "{}" }
+
+//gorm:func appdb.ParseJsonUint64
+func (e *ExtJsonFuncs) ParseJsonUint64(doc gormproc.JSON, path string) uint64 { return 0 }
+
+//gorm:func appdb.ParseJsonUint64Optional
+func (e *ExtJsonFuncs) ParseJsonUint64Optional(doc gormproc.JSON, path string) *uint64 { return nil }
+
 type LoopSvc struct {
 	gormproc.BaseService
-	db *gorm.DB
+	db  *gorm.DB
+	ext *ExtJsonFuncs
 }
 
 //gorm:procedure
-func (s *LoopSvc) SubBonusCheck(ctx context.Context, i_bonusTemplateId uint32, i_vipLevel_name_old *string, io_errors *gormproc.JSON, o_status *uint32) error {
+func (s *LoopSvc) SubOrderCheck(ctx context.Context, i_templateId uint32, i_tier_name_old *string, io_errors *gormproc.JSON, o_status *uint32) error {
 	var tx *gorm.DB
 	var m_previousUpper *gormproc.Decimal
 	var m_plus gormproc.Decimal = 0.000000000000000001
@@ -1481,7 +1529,7 @@ func (s *LoopSvc) SubBonusCheck(ctx context.Context, i_bonusTemplateId uint32, i
 	var eError_BadDomain int16 = 2
 	var o_warnings gormproc.JSON = "[]"
 
-	if i_bonusTemplateId == 0 {
+	if i_templateId == 0 {
 		return gormproc.SignalError(int64(eError_BadDomain), "type is 'include', but empty")
 	}
 
@@ -1491,13 +1539,13 @@ func (s *LoopSvc) SubBonusCheck(ctx context.Context, i_bonusTemplateId uint32, i
 	*o_status = uint32(cConst_Limit)
 	_ = tx
 	_ = m_plus
-	_ = i_vipLevel_name_old
+	_ = i_tier_name_old
 	_ = o_warnings
 	return nil
 }
 
 //gorm:procedure
-func (s *LoopSvc) MainSanityAndVip(ctx context.Context, i_player_id uint64, i_streamTimestamp string, i_payload gormproc.JSON) (SanityResult, error) {
+func (s *LoopSvc) MainSanityAndLedger(ctx context.Context, i_user_id uint64, i_streamTimestamp string, i_payload gormproc.JSON) (SanityResult, error) {
 	var res SanityResult
 	var tx *gorm.DB
 	var m_streamDateHour string = gormproc.DateFormat(i_streamTimestamp, "%Y-%m-%d %H:00:00")
@@ -1506,20 +1554,20 @@ func (s *LoopSvc) MainSanityAndVip(ctx context.Context, i_player_id uint64, i_st
 	var m_pct gormproc.Decimal = 50.5
 	var m_thresh uint64 = 25
 
-	_ = gormproc.SelectInto(tx, "SELECT NOT EXISTS(SELECT 1 FROM vip_log WHERE player_id = ?)", i_player_id, &m_logNotExists)
+	_ = gormproc.SelectInto(tx, "SELECT NOT EXISTS(SELECT 1 FROM audit_log WHERE user_id = ?)", i_user_id, &m_logNotExists)
 	_ = gormproc.SelectInto(tx, "SELECT 1 FROM dual", &m_thresh)
-	_ = gormproc.SelectInto(tx, "SELECT EXISTS(SELECT COUNT(*) AS cnt FROM bonus_crm2 WHERE bonusTemplate_id = ? GROUP BY tblPlayer_id HAVING cnt > 1)", i_player_id, &m_logNotExists)
+	_ = gormproc.SelectInto(tx, "SELECT EXISTS(SELECT COUNT(*) AS cnt FROM order_rules WHERE template_id = ? GROUP BY user_id HAVING cnt > 1)", i_user_id, &m_logNotExists)
 
 	if m_options == nil {
 		res.Sane = false
-		res.Errors = gormproc.JSONArray("no such 'bonus' template")
+		res.Errors = gormproc.JSONArray("no such 'order' template")
 		res.Warnings = "[]"
 		return res, nil
 	}
 
 	if m_logNotExists && m_pct >= gormproc.Decimal(m_thresh) {
 		var m_isBlocked bool
-		_ = gormproc.SelectInto(tx, "SELECT is_blocked FROM players WHERE id = ?", i_player_id, &m_isBlocked)
+		_ = gormproc.SelectInto(tx, "SELECT is_blocked FROM users WHERE id = ?", i_user_id, &m_isBlocked)
 		_ = s.db.Transaction(func(tx *gorm.DB) error {
 			var i int64
 			for i = 0; i < 2; i++ {
@@ -1527,20 +1575,20 @@ func (s *LoopSvc) MainSanityAndVip(ctx context.Context, i_player_id uint64, i_st
 				m_innerIdx = m_innerIdx + 1
 				_ = m_innerIdx
 			}
-			tx.Exec("DROP TEMPORARY TABLE IF EXISTS casinodb.tmp_Integration_Cg_Add")
-			tx.Exec("CREATE TEMPORARY TABLE casinodb.tmp_Integration_Cg_Add (casinogameId INT UNSIGNED NOT NULL, extId VARCHAR(255) CHARACTER SET latin1 COLLATE latin1_bin)")
-			tx.Exec("INSERT INTO vip_summary (player_id, hr, meta) VALUES (?, ?, JSON_OBJECT('k', 1)) ON DUPLICATE KEY UPDATE hr = hr", i_player_id, m_streamDateHour)
-			tx.Exec("INSERT INTO pokermem.casinogames_currency (casinogames_id, currency) VALUES (?, ?) ON DUPLICATE KEY UPDATE casinogames_id = ?", i_player_id, m_streamDateHour, i_player_id)
-			tx.Exec("INSERT INTO vip_points (player_id, pts) VALUES (?, 10) ON DUPLICATE KEY UPDATE pts = VALUES(pts) + 1", i_player_id)
-			tx.Exec("INSERT INTO vip_player_pointhistory_summary (player_id, streamDateHour, vipActionRule_id, points, count) VALUES (?, ?, 1, 10, 1) ON DUPLICATE KEY UPDATE points = 10, count = count + 1", i_player_id, m_streamDateHour)
+			tx.Exec("DROP TEMPORARY TABLE IF EXISTS ledger.tmp_Batch_Items_Add")
+			tx.Exec("CREATE TEMPORARY TABLE ledger.tmp_Batch_Items_Add (itemId INT UNSIGNED NOT NULL, extId VARCHAR(255) CHARACTER SET latin1 COLLATE latin1_bin)")
+			tx.Exec("INSERT INTO order_summary (user_id, hr, meta) VALUES (?, ?, JSON_OBJECT('k', 1)) ON DUPLICATE KEY UPDATE hr = hr", i_user_id, m_streamDateHour)
+			tx.Exec("INSERT INTO appdb.item_currencies (item_id, currency) VALUES (?, ?) ON DUPLICATE KEY UPDATE item_id = ?", i_user_id, m_streamDateHour, i_user_id)
+			tx.Exec("INSERT INTO user_points (user_id, pts) VALUES (?, 10) ON DUPLICATE KEY UPDATE pts = VALUES(pts) + 1", i_user_id)
+			tx.Exec("INSERT INTO user_points_summary (user_id, streamDateHour, rule_id, points, count) VALUES (?, ?, 1, 10, 1) ON DUPLICATE KEY UPDATE points = 10, count = count + 1", i_user_id, m_streamDateHour)
 			return nil
 		})
-		tx.Exec("UPDATE players SET seen = 1 WHERE id = ?", i_player_id)
+		tx.Exec("UPDATE users SET seen = 1 WHERE id = ?", i_user_id)
 	}
 
-	obj := gormproc.FromJsonObject(i_payload, "$.obj")
-	u1 := gormproc.FromJsonUint64(i_payload, "$.u")
-	u2 := gormproc.FromJsonUint64Optional(i_payload, "$.uopt")
+	obj := s.ext.ParseJsonObject(i_payload, "$.obj")
+	u1 := s.ext.ParseJsonUint64(i_payload, "$.u")
+	u2 := s.ext.ParseJsonUint64Optional(i_payload, "$.uopt")
 	_ = obj
 	_ = u1
 	_ = u2
@@ -1553,7 +1601,7 @@ func (s *LoopSvc) MainSanityAndVip(ctx context.Context, i_player_id uint64, i_st
 
 //gorm:procedure
 func (s *LoopSvc) ListAddedItems(ctx context.Context, i_id uint32) ([]AddItemResult, error) {
-	s.db.Raw("SELECT extId, casinogameId FROM casinodb.tmp_Integration_Cg_Add WHERE casinogameId = ?", i_id)
+	s.db.Raw("SELECT extId, itemId FROM ledger.tmp_Batch_Items_Add WHERE itemId = ?", i_id)
 	return nil, nil
 }
 `
@@ -1566,20 +1614,20 @@ func (s *LoopSvc) ListAddedItems(ctx context.Context, i_id uint32) ([]AddItemRes
 		procMap[p.Name] = p
 	}
 
-	// 1. SubBonusCheck: INOUT/OUT pointer params, *gormproc.Decimal, *io_errors = ..., cConst_/eError_ with v_, single quote escaping, IfNullString, skip var tx
-	subProc := procMap["SubBonusCheck"]
+	// 1. SubOrderCheck: INOUT/OUT pointer params, *gormproc.Decimal, *io_errors = ..., cConst_/eError_ with v_, single quote escaping, IfNullString, skip var tx
+	subProc := procMap["SubOrderCheck"]
 	if subProc == nil {
-		t.Fatalf("SubBonusCheck not found")
+		t.Fatalf("SubOrderCheck not found")
 	}
 	mySub, err := ToMySQL(subProc, "s1")
 	if err != nil {
-		t.Fatalf("ToMySQL(SubBonusCheck) failed: %v", err)
+		t.Fatalf("ToMySQL(SubOrderCheck) failed: %v", err)
 	}
 	if strings.Contains(mySub, "v_tx") {
 		t.Errorf("MySQL should not declare unused v_tx for *gorm.DB:\n%s", mySub)
 	}
 	for _, want := range []string{
-		"CREATE PROCEDURE subbonuscheck_s1(IN p_i_bonusTemplateId BIGINT, IN p_i_vipLevel_name_old TEXT, INOUT p_io_errors JSON, OUT p_o_status BIGINT)",
+		"CREATE PROCEDURE subordercheck_s1(IN p_i_templateId BIGINT, IN p_i_tier_name_old TEXT, INOUT p_io_errors JSON, OUT p_o_status BIGINT)",
 		"DECLARE v_m_previousUpper DECIMAL(65,18);",
 		"DECLARE v_m_plus DECIMAL(65,18) DEFAULT 0.000000000000000001;",
 		"DECLARE v_cConst_Limit BIGINT DEFAULT 100;",
@@ -1592,19 +1640,19 @@ func (s *LoopSvc) ListAddedItems(ctx context.Context, i_id uint32) ([]AddItemRes
 		"SET p_o_status = v_cConst_Limit;",
 	} {
 		if !strings.Contains(mySub, want) {
-			t.Errorf("MySQL SubBonusCheck missing %q.\nGot:\n%s", want, mySub)
+			t.Errorf("MySQL SubOrderCheck missing %q.\nGot:\n%s", want, mySub)
 		}
 	}
 
 	pgSub, err := ToPostgres(subProc, "s1")
 	if err != nil {
-		t.Fatalf("ToPostgres(SubBonusCheck) failed: %v", err)
+		t.Fatalf("ToPostgres(SubOrderCheck) failed: %v", err)
 	}
 	if strings.Contains(pgSub, "v_tx") {
 		t.Errorf("Postgres should not declare unused v_tx for *gorm.DB:\n%s", pgSub)
 	}
 	for _, want := range []string{
-		"subbonuscheck_s1(p_i_bonusTemplateId BIGINT, p_i_vipLevel_name_old TEXT, INOUT p_io_errors TEXT, INOUT p_o_status BIGINT)",
+		"subordercheck_s1(p_i_templateId BIGINT, p_i_tier_name_old TEXT, INOUT p_io_errors TEXT, INOUT p_o_status BIGINT)",
 		"v_m_previousUpper NUMERIC;",
 		"RAISE EXCEPTION 'type is ''include'', but empty' USING ERRCODE = '45000';",
 		"CONCAT('type ''fixed'' limit ', v_cConst_Limit, ' prev ', COALESCE((v_m_previousUpper)::text, '<NULL>'))",
@@ -1613,19 +1661,19 @@ func (s *LoopSvc) ListAddedItems(ctx context.Context, i_id uint32) ([]AddItemRes
 		"p_o_status := v_cConst_Limit;",
 	} {
 		if !strings.Contains(pgSub, want) {
-			t.Errorf("Postgres SubBonusCheck missing %q.\nGot:\n%s", want, pgSub)
+			t.Errorf("Postgres SubOrderCheck missing %q.\nGot:\n%s", want, pgSub)
 		}
 	}
 
-	// 2. MainSanityAndVip: early return (LEAVE proc / RETURN), return struct field types in MySQL (BOOLEAN, JSON),
+	// 2. MainSanityAndLedger: early return (LEAVE proc / RETURN), return struct field types in MySQL (BOOLEAN, JSON),
 	// SelectInto without FROM, nested Transaction inside IF, inner-loop var reset, non-literal var initializer, gormproc.Decimal(x)
-	mainProc := procMap["MainSanityAndVip"]
+	mainProc := procMap["MainSanityAndLedger"]
 	if mainProc == nil {
-		t.Fatalf("MainSanityAndVip not found")
+		t.Fatalf("MainSanityAndLedger not found")
 	}
 	myMain, err := ToMySQL(mainProc, "m1")
 	if err != nil {
-		t.Fatalf("ToMySQL(MainSanityAndVip) failed: %v", err)
+		t.Fatalf("ToMySQL(MainSanityAndLedger) failed: %v", err)
 	}
 	for _, want := range []string{
 		"proc: BEGIN",
@@ -1633,55 +1681,55 @@ func (s *LoopSvc) ListAddedItems(ctx context.Context, i_id uint32) ([]AddItemRes
 		"DECLARE v_Errors JSON;",
 		"DECLARE v_Warnings JSON;",
 		"SET v_m_streamDateHour = DATE_FORMAT(p_i_streamTimestamp, \"%Y-%m-%d %H:00:00\");",
-		"SELECT NOT EXISTS(SELECT 1 FROM vip_log WHERE player_id = p_i_player_id) INTO v_m_logNotExists;",
+		"SELECT NOT EXISTS(SELECT 1 FROM audit_log WHERE user_id = p_i_user_id) INTO v_m_logNotExists;",
 		"IF v_m_options IS NULL THEN",
 		"LEAVE proc;",
 		"IF v_m_logNotExists AND v_m_pct >= v_m_thresh THEN",
-		"SELECT is_blocked INTO v_m_isBlocked FROM players WHERE id = p_i_player_id;",
+		"SELECT is_blocked INTO v_m_isBlocked FROM users WHERE id = p_i_user_id;",
 		"START TRANSACTION;",
 		"SET v_m_innerIdx = 0;",
 		"COMMIT AND NO CHAIN;",
-		"UPDATE players SET seen = 1 WHERE id = p_i_player_id;",
-		"pokermem.FromJson_object(p_i_payload, \"$.obj\")",
-		"pokermem.FromJson_uint64(p_i_payload, \"$.u\")",
-		"pokermem.FromJson_uint64_optional(p_i_payload, \"$.uopt\")",
+		"UPDATE users SET seen = 1 WHERE id = p_i_user_id;",
+		"appdb.ParseJsonObject(p_i_payload, \"$.obj\")",
+		"appdb.ParseJsonUint64(p_i_payload, \"$.u\")",
+		"appdb.ParseJsonUint64Optional(p_i_payload, \"$.uopt\")",
 		"END proc;",
 	} {
 		if !strings.Contains(myMain, want) {
-			t.Errorf("MySQL MainSanityAndVip missing %q.\nGot:\n%s", want, myMain)
+			t.Errorf("MySQL MainSanityAndLedger missing %q.\nGot:\n%s", want, myMain)
 		}
 	}
 
 	pgMain, err := ToPostgres(mainProc, "m1")
 	if err != nil {
-		t.Fatalf("ToPostgres(MainSanityAndVip) failed: %v", err)
+		t.Fatalf("ToPostgres(MainSanityAndLedger) failed: %v", err)
 	}
 	for _, want := range []string{
 		"RETURNS TABLE(Sane BOOLEAN, Errors TEXT, Warnings TEXT)",
 		"v_m_streamDateHour := to_char((p_i_streamTimestamp)::timestamp, 'YYYY-MM-DD HH24:00:00');",
-		"SELECT NOT EXISTS(SELECT 1 FROM vip_log WHERE player_id = p_i_player_id) INTO v_m_logNotExists;",
+		"SELECT NOT EXISTS(SELECT 1 FROM audit_log WHERE user_id = p_i_user_id) INTO v_m_logNotExists;",
 		"SELECT 1 INTO v_m_thresh;",
 		"RETURN QUERY SELECT v_Sane AS Sane, v_Errors AS Errors, v_Warnings AS Warnings;\n\t\tRETURN;",
 		"IF v_m_logNotExists AND v_m_pct >= v_m_thresh THEN",
 		"v_m_innerIdx := 0;",
-		"DROP TABLE IF EXISTS tmp_Integration_Cg_Add;",
-		"CREATE TEMPORARY TABLE tmp_Integration_Cg_Add (casinogameId BIGINT NOT NULL, extId TEXT);",
+		"DROP TABLE IF EXISTS tmp_Batch_Items_Add;",
+		"CREATE TEMPORARY TABLE tmp_Batch_Items_Add (itemId BIGINT NOT NULL, extId TEXT);",
 		"jsonb_build_object('k', 1)::text) ON CONFLICT DO NOTHING;",
-		"INSERT INTO pokermem.casinogames_currency (casinogames_id, currency) VALUES (p_i_player_id, v_m_streamDateHour) ON CONFLICT DO NOTHING;",
-		"ON CONFLICT (player_id) DO UPDATE SET pts = EXCLUDED.pts + 1;",
-		"ON CONFLICT (player_id, streamDateHour, vipActionRule_id) DO UPDATE SET points = 10, count = vip_player_pointhistory_summary.count + 1;",
+		"INSERT INTO appdb.item_currencies (item_id, currency) VALUES (p_i_user_id, v_m_streamDateHour) ON CONFLICT DO NOTHING;",
+		"ON CONFLICT (user_id) DO UPDATE SET pts = EXCLUDED.pts + 1;",
+		"ON CONFLICT (user_id, streamDateHour, rule_id) DO UPDATE SET points = 10, count = user_points_summary.count + 1;",
 		"HAVING COUNT(*) > 1)",
-		"UPDATE players SET seen = 1 WHERE id = p_i_player_id;",
+		"UPDATE users SET seen = 1 WHERE id = p_i_user_id;",
 	} {
 		if !strings.Contains(pgMain, want) {
-			t.Errorf("Postgres MainSanityAndVip missing %q.\nGot:\n%s", want, pgMain)
+			t.Errorf("Postgres MainSanityAndLedger missing %q.\nGot:\n%s", want, pgMain)
 		}
 	}
 	if strings.Contains(pgMain, "FROM dual") {
 		t.Errorf("Postgres should strip FROM dual:\n%s", pgMain)
 	}
 
-	// 3. ListAddedItems: slice return type ([]AddItemResult, error) -> RETURNS TABLE(extId TEXT, casinogameId BIGINT)
+	// 3. ListAddedItems: slice return type ([]AddItemResult, error) -> RETURNS TABLE(extId TEXT, itemId BIGINT)
 	listProc := procMap["ListAddedItems"]
 	if listProc == nil {
 		t.Fatalf("ListAddedItems not found")
@@ -1690,11 +1738,11 @@ func (s *LoopSvc) ListAddedItems(ctx context.Context, i_id uint32) ([]AddItemRes
 	if err != nil {
 		t.Fatalf("ToPostgres(ListAddedItems) failed: %v", err)
 	}
-	if !strings.Contains(pgList, "RETURNS TABLE(extId TEXT, casinogameId BIGINT)") {
-		t.Errorf("Postgres slice return type expected RETURNS TABLE(extId TEXT, casinogameId BIGINT), got:\n%s", pgList)
+	if !strings.Contains(pgList, "RETURNS TABLE(extId TEXT, itemId BIGINT)") {
+		t.Errorf("Postgres slice return type expected RETURNS TABLE(extId TEXT, itemId BIGINT), got:\n%s", pgList)
 	}
-	if !strings.Contains(pgList, "FROM tmp_Integration_Cg_Add WHERE") {
-		t.Errorf("Postgres expected casinodb.tmp_ schema prefix stripped, got:\n%s", pgList)
+	if !strings.Contains(pgList, "FROM tmp_Batch_Items_Add WHERE") {
+		t.Errorf("Postgres expected ledger.tmp_ schema prefix stripped, got:\n%s", pgList)
 	}
 }
 
@@ -1852,6 +1900,636 @@ func (s *JsonbSvc) ExerciseJsonb(ctx context.Context, arr gormproc.JSON, doc gor
 		if strings.Contains(pgSQL, forbidden) {
 			t.Errorf("Postgres JSONB output contains forbidden pattern %q.\nGot:\n%s", forbidden, pgSQL)
 		}
+	}
+}
+
+func TestIdiomaticGormQueryBuilderAndSelectInto(t *testing.T) {
+	src := `package testpkg
+
+import (
+	"context"
+
+	"github.com/user/gormproc"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type AccountRecord struct {
+	ID        uint64           ` + "`gorm:\"column:account_id;primaryKey\"`" + `
+	Balance   gormproc.Decimal ` + "`gorm:\"column:balance\"`" + `
+	AccTypeID uint64           ` + "`gorm:\"column:account_type_id\"`" + `
+	Note      *string          ` + "`gorm:\"column:note\"`" + `
+}
+
+func (AccountRecord) TableName() string {
+	return "appdb.accounts"
+}
+
+type SimpleOrder struct {
+	ID     uint64  ` + "`gorm:\"column:id;primaryKey\"`" + `
+	Amount float64 ` + "`gorm:\"column:amount\"`" + `
+}
+
+type AddedItemRow struct {
+	ExtID  string ` + "`gorm:\"column:extId\"`" + `
+	ItemID uint32 ` + "`gorm:\"column:itemId\"`" + `
+}
+
+type BuilderSvc struct {
+	gormproc.BaseService
+	db *gorm.DB
+}
+
+//gorm:procedure
+func (s *BuilderSvc) AccountOperations(ctx context.Context, accID uint64, minBal float64) error {
+	var bal float64
+	var accTypeID uint64
+	var cnt int64
+	var notExists bool
+	var acct AccountRecord
+	var ord SimpleOrder
+
+	// 1. Table + Select + Where + Scan(&scalar)
+	if err := s.db.Table("appdb.accounts").
+		Select("balance").
+		Where("account_id = ?", accID).
+		Scan(&bal).Error; err != nil {
+		return err
+	}
+
+	// 2. Table + multi-arg Select + Clauses(FOR UPDATE) + Row().Scan(&a, &b)
+	if err := s.db.Table("appdb.accounts").
+		Select("balance", "account_type_id").
+		Where("account_id = ?", accID).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Row().Scan(&bal, &accTypeID); err != nil {
+		return err
+	}
+
+	// 3. Model(&AccountRecord{}) with TableName() + First(&localStruct) + subsequent field reads/writes
+	if err := s.db.Model(&AccountRecord{}).
+		Where("account_id = ?", accID).
+		First(&acct).Error; err != nil {
+		return err
+	}
+	if acct.Balance > gormproc.Decimal(minBal) {
+		acct.Balance = acct.Balance + 10
+		s.db.Exec("UPDATE appdb.accounts SET balance = ? WHERE account_id = ?", acct.Balance, acct.ID)
+	}
+
+	// 4. Model(&SimpleOrder{}) without TableName() (default snake_case plural: simple_orders) + Take(&ord)
+	if err := s.db.Model(&SimpleOrder{}).
+		Select("amount").
+		Where("id = ?", accID).
+		Take(&ord).Error; err != nil {
+		return err
+	}
+
+	// 5. Pluck & Count
+	if err := s.db.Table("appdb.accounts").
+		Where("account_id = ?", accID).
+		Pluck("balance", &bal).Error; err != nil {
+		return err
+	}
+	if err := s.db.Table("appdb.domain_configs").
+		Where("active = ?", 1).
+		Count(&cnt).Error; err != nil {
+		return err
+	}
+
+	// 6. Raw().Row().Scan(&a, &b) with and without FROM
+	if err := s.db.Raw("SELECT balance, account_type_id FROM appdb.accounts WHERE account_id = ?", accID).
+		Row().Scan(&bal, &accTypeID); err != nil {
+		return err
+	}
+	if err := s.db.Raw("SELECT NOT EXISTS(SELECT 1 FROM audit_log WHERE user_id = ?)", accID).
+		Row().Scan(&notExists); err != nil {
+		return err
+	}
+
+	// 7. Raw().Scan(&localScalar) (1 col -> SELECT INTO) and Raw().Scan(&localStruct)
+	if err := s.db.Raw("SELECT balance FROM appdb.accounts WHERE account_id = ?", accID).
+		Scan(&bal).Error; err != nil {
+		return err
+	}
+	if err := s.db.Raw("SELECT balance, account_type_id FROM appdb.accounts WHERE account_id = ?", accID).
+		Scan(&acct).Error; err != nil {
+		return err
+	}
+
+	// 8. Complex clauses: Distinct, Joins, multiple Where, Or, Not, Group, Having, Order, Limit, Offset, FOR SHARE
+	if err := s.db.Table("appdb.accounts a").
+		Distinct("a.balance").
+		Joins("INNER JOIN appdb.account_types t ON t.id = a.account_type_id").
+		Where("a.account_id = ?", accID).
+		Where("a.balance >= ?", minBal).
+		Or("t.code = ?", 7).
+		Not("a.status = ?", 0).
+		Group("a.balance").
+		Having("COUNT(*) > ?", 1).
+		Order("a.balance DESC").
+		Limit(10).
+		Offset(5).
+		Clauses(clause.Locking{Strength: "SHARE"}).
+		Scan(&bal).Error; err != nil {
+		return err
+	}
+
+	_ = cnt
+	_ = notExists
+	_ = ord.Amount
+	return nil
+}
+
+//gorm:procedure
+func (s *BuilderSvc) ListItemsWithBuilder(ctx context.Context, itemID uint32) ([]AddedItemRow, error) {
+	var items []AddedItemRow
+	if err := s.db.Table("ledger.tmp_Batch_Items_Add").
+		Select("extId, itemId").
+		Where("itemId = ?", itemID).
+		Order("itemId ASC").
+		Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+//gorm:procedure
+func (s *BuilderSvc) ListItemsWithRawScan(ctx context.Context, itemID uint32) ([]AddedItemRow, error) {
+	var res []AddedItemRow
+	if err := s.db.Raw("SELECT extId, itemId FROM ledger.tmp_Batch_Items_Add WHERE itemId = ?", itemID).
+		Scan(&res).Error; err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+`
+	procs, err := parser.ParseSource(map[string]string{"builder.go": src})
+	if err != nil {
+		t.Fatalf("ParseSource failed: %v", err)
+	}
+	procMap := make(map[string]*parser.Procedure)
+	for _, p := range procs {
+		procMap[p.Name] = p
+	}
+
+	// --- Test 1: AccountOperations ---
+	opsProc := procMap["AccountOperations"]
+	if opsProc == nil {
+		t.Fatalf("AccountOperations not found")
+	}
+
+	myOps, err := ToMySQL(opsProc, "gb1")
+	if err != nil {
+		t.Fatalf("ToMySQL(AccountOperations) failed: %v", err)
+	}
+	myOpsExpected := []string{
+		`DECLARE CONTINUE HANDLER FOR NOT FOUND BEGIN END;`,
+		`DECLARE v_acct_ID BIGINT DEFAULT 0;`,
+		`DECLARE v_acct_Balance DECIMAL(65,18) DEFAULT 0;`,
+		`DECLARE v_acct_AccTypeID BIGINT DEFAULT 0;`,
+		`DECLARE v_acct_Note TEXT;`,
+		`DECLARE v_ord_Amount DOUBLE DEFAULT 0;`,
+		`SELECT balance INTO v_bal FROM appdb.accounts WHERE account_id = p_accID;`,
+		`SELECT balance, account_type_id INTO v_bal, v_accTypeID FROM appdb.accounts WHERE account_id = p_accID FOR UPDATE;`,
+		`SELECT account_id, balance, account_type_id, note INTO v_acct_ID, v_acct_Balance, v_acct_AccTypeID, v_acct_Note FROM appdb.accounts WHERE account_id = p_accID ORDER BY account_id ASC LIMIT 1;`,
+		`IF v_acct_Balance > p_minBal THEN`,
+		`SET v_acct_Balance = v_acct_Balance + 10;`,
+		`UPDATE appdb.accounts SET balance = v_acct_Balance WHERE account_id = v_acct_ID;`,
+		`SELECT amount INTO v_ord_Amount FROM simple_orders WHERE id = p_accID LIMIT 1;`,
+		`SELECT balance INTO v_bal FROM appdb.accounts WHERE account_id = p_accID;`,
+		`SELECT COUNT(*) INTO v_cnt FROM appdb.domain_configs WHERE active = 1;`,
+		`SELECT balance, account_type_id INTO v_bal, v_accTypeID FROM appdb.accounts WHERE account_id = p_accID;`,
+		`SELECT NOT EXISTS(SELECT 1 FROM audit_log WHERE user_id = p_accID) INTO v_notExists;`,
+		`SELECT balance, account_type_id INTO v_acct_Balance, v_acct_AccTypeID FROM appdb.accounts WHERE account_id = p_accID;`,
+		`SELECT DISTINCT a.balance INTO v_bal FROM appdb.accounts a INNER JOIN appdb.account_types t ON t.id = a.account_type_id WHERE (a.account_id = p_accID AND a.balance >= p_minBal OR t.code = 7) AND NOT (a.status = 0) GROUP BY a.balance HAVING COUNT(*) > 1 ORDER BY a.balance DESC LIMIT 10 OFFSET 5 FOR SHARE;`,
+	}
+	for _, want := range myOpsExpected {
+		if !strings.Contains(myOps, want) {
+			t.Errorf("MySQL AccountOperations missing %q.\nGot:\n%s", want, myOps)
+		}
+	}
+	for _, forbidden := range []string{`DECLARE v_acct `, `DECLARE v_ord `} {
+		if strings.Contains(myOps, forbidden) {
+			t.Errorf("MySQL AccountOperations must not emit raw struct var declaration %q.\nGot:\n%s", forbidden, myOps)
+		}
+	}
+
+	pgOps, err := ToPostgres(opsProc, "gb1")
+	if err != nil {
+		t.Fatalf("ToPostgres(AccountOperations) failed: %v", err)
+	}
+	pgOpsExpected := []string{
+		`v_acct_ID BIGINT := 0;`,
+		`v_acct_Balance NUMERIC := 0;`,
+		`v_acct_AccTypeID BIGINT := 0;`,
+		`v_acct_Note TEXT;`,
+		`v_ord_Amount NUMERIC := 0;`,
+		`SELECT balance INTO v_bal FROM appdb.accounts WHERE account_id = p_accID;`,
+		`SELECT balance, account_type_id INTO v_bal, v_accTypeID FROM appdb.accounts WHERE account_id = p_accID FOR UPDATE;`,
+		`SELECT account_id, balance, account_type_id, note INTO v_acct_ID, v_acct_Balance, v_acct_AccTypeID, v_acct_Note FROM appdb.accounts WHERE account_id = p_accID ORDER BY account_id ASC LIMIT 1;`,
+		`IF v_acct_Balance > p_minBal THEN`,
+		`v_acct_Balance := v_acct_Balance + 10;`,
+		`UPDATE appdb.accounts SET balance = v_acct_Balance WHERE account_id = v_acct_ID;`,
+		`SELECT amount INTO v_ord_Amount FROM simple_orders WHERE id = p_accID LIMIT 1;`,
+		`SELECT COUNT(*) INTO v_cnt FROM appdb.domain_configs WHERE active = 1;`,
+		`SELECT NOT EXISTS(SELECT 1 FROM audit_log WHERE user_id = p_accID) INTO v_notExists;`,
+		`SELECT balance, account_type_id INTO v_acct_Balance, v_acct_AccTypeID FROM appdb.accounts WHERE account_id = p_accID;`,
+		`SELECT DISTINCT a.balance INTO v_bal FROM appdb.accounts a INNER JOIN appdb.account_types t ON t.id = a.account_type_id WHERE (a.account_id = p_accID AND a.balance >= p_minBal OR t.code = 7) AND NOT (a.status = 0) GROUP BY a.balance HAVING COUNT(*) > 1 ORDER BY a.balance DESC LIMIT 10 OFFSET 5 FOR SHARE;`,
+		`IF NOT FOUND THEN`,
+	}
+	for _, want := range pgOpsExpected {
+		if !strings.Contains(pgOps, want) {
+			t.Errorf("Postgres AccountOperations missing %q.\nGot:\n%s", want, pgOps)
+		}
+	}
+	for _, forbidden := range []string{`v_acct TEXT`, `v_ord TEXT`} {
+		if strings.Contains(pgOps, forbidden) {
+			t.Errorf("Postgres AccountOperations must not emit raw struct var declaration %q.\nGot:\n%s", forbidden, pgOps)
+		}
+	}
+
+	// --- Test 2: ListItemsWithBuilder (Find(&items) -> result-set projection) ---
+	listBuilderProc := procMap["ListItemsWithBuilder"]
+	if listBuilderProc == nil {
+		t.Fatalf("ListItemsWithBuilder not found")
+	}
+	myListB, err := ToMySQL(listBuilderProc, "gb2")
+	if err != nil {
+		t.Fatalf("ToMySQL(ListItemsWithBuilder) failed: %v", err)
+	}
+	if !strings.Contains(myListB, `SELECT extId, itemId FROM ledger.tmp_Batch_Items_Add WHERE itemId = p_itemID ORDER BY itemId ASC;`) {
+		t.Errorf("MySQL ListItemsWithBuilder mismatch.\nGot:\n%s", myListB)
+	}
+	if strings.Contains(myListB, `DECLARE v_items`) || strings.Contains(myListB, `INTO v_items`) {
+		t.Errorf("MySQL ListItemsWithBuilder must not declare or INTO v_items.\nGot:\n%s", myListB)
+	}
+
+	pgListB, err := ToPostgres(listBuilderProc, "gb2")
+	if err != nil {
+		t.Fatalf("ToPostgres(ListItemsWithBuilder) failed: %v", err)
+	}
+	for _, want := range []string{
+		`RETURNS TABLE(extId TEXT, itemId BIGINT)`,
+		`RETURN QUERY SELECT extId, itemId FROM tmp_Batch_Items_Add WHERE itemId = p_itemID ORDER BY itemId ASC;`,
+	} {
+		if !strings.Contains(pgListB, want) {
+			t.Errorf("Postgres ListItemsWithBuilder missing %q.\nGot:\n%s", want, pgListB)
+		}
+	}
+	if strings.Contains(pgListB, `v_items`) {
+		t.Errorf("Postgres ListItemsWithBuilder must not declare or reference v_items.\nGot:\n%s", pgListB)
+	}
+
+	// --- Test 3: ListItemsWithRawScan (Raw(...).Scan(&res) -> result-set projection) ---
+	listRawProc := procMap["ListItemsWithRawScan"]
+	if listRawProc == nil {
+		t.Fatalf("ListItemsWithRawScan not found")
+	}
+	myListR, err := ToMySQL(listRawProc, "gb3")
+	if err != nil {
+		t.Fatalf("ToMySQL(ListItemsWithRawScan) failed: %v", err)
+	}
+	if !strings.Contains(myListR, `SELECT extId, itemId FROM ledger.tmp_Batch_Items_Add WHERE itemId = p_itemID;`) {
+		t.Errorf("MySQL ListItemsWithRawScan mismatch.\nGot:\n%s", myListR)
+	}
+	pgListR, err := ToPostgres(listRawProc, "gb3")
+	if err != nil {
+		t.Fatalf("ToPostgres(ListItemsWithRawScan) failed: %v", err)
+	}
+	if !strings.Contains(pgListR, `RETURN QUERY SELECT extId, itemId FROM tmp_Batch_Items_Add WHERE itemId = p_itemID;`) {
+		t.Errorf("Postgres ListItemsWithRawScan mismatch.\nGot:\n%s", pgListR)
+	}
+}
+
+func TestGormQueryBuilderEdgeCases(t *testing.T) {
+	src := `package testpkg
+
+import (
+	"context"
+
+	"github.com/user/gormproc"
+	"gorm.io/gorm"
+)
+
+type EdgeAccount struct {
+	ID      uint64  ` + "`gorm:\"column:account_id;primaryKey\"`" + `
+	Balance float64 ` + "`gorm:\"column:balance\"`" + `
+	End     int64   ` + "`gorm:\"column:end_val\"`" + `
+	Note    *string ` + "`gorm:\"column:note\"`" + `
+}
+
+func (EdgeAccount) TableName() string {
+	return "appdb.accounts"
+}
+
+type EdgeUser struct {
+	ID   string ` + "`gorm:\"column:id;primaryKey\"`" + `
+	Name string ` + "`gorm:\"column:name\"`" + `
+}
+
+type EdgeItemRow struct {
+	ExtID  string ` + "`gorm:\"column:extId\"`" + `
+	ItemID uint32 ` + "`gorm:\"column:itemId\"`" + `
+}
+
+func loadAccountHelper(tx *gorm.DB, accID uint64, outBal *float64) error {
+	var helperAcct EdgeAccount
+	if err := tx.Model(&EdgeAccount{}).First(&helperAcct, accID).Error; err != nil {
+		return err
+	}
+	*outBal = helperAcct.Balance
+	return nil
+}
+
+type EdgeBuilderSvc struct {
+	gormproc.BaseService
+	db *gorm.DB
+}
+
+//gorm:procedure
+func (s *EdgeBuilderSvc) EdgeQueryOps(ctx context.Context, accID uint64) error {
+	var acct EdgeAccount
+	var usr EdgeUser
+	var initAcct = &EdgeAccount{ID: 1}
+	var helperBal float64
+
+	// 1. First (ORDER BY account_id ASC LIMIT 1), Take (no ORDER BY), Last (ORDER BY account_id DESC LIMIT 1)
+	_ = s.db.Model(&EdgeAccount{}).Where("note != 'why?' AND account_id = ?", accID).First(&acct).Error
+	_ = s.db.Model(&EdgeAccount{}).Where("account_id = ?", accID).Take(&acct).Error
+	_ = s.db.Model(&EdgeAccount{}).Where("account_id = ?", accID).Last(&acct).Error
+
+	// 2. Inline conditions on First: numeric PK, plain string PK, and SQL condition
+	_ = s.db.Model(&EdgeAccount{}).First(&acct, accID).Error
+	_ = s.db.Model(&EdgeUser{}).First(&usr, "uuid-123").Error
+	_ = s.db.Model(&EdgeAccount{}).First(&acct, "account_id = ?", accID).Error
+
+	// 3. Qualified wildcard Select("a.*") expanding to a.<col> + ORDER BY a.account_id ASC
+	_ = s.db.Table("appdb.accounts a").
+		Joins("LEFT JOIN appdb.account_types t ON t.id = a.account_id").
+		Select("a.*").
+		First(&acct).Error
+
+	// 4. CASE ... END AS balance (matched) vs unaliased CASE ... END (must NOT match End field; fallback rebuilds selectExpr!)
+	_ = s.db.Model(&EdgeAccount{}).
+		Select("CASE WHEN balance > 0 THEN balance ELSE 0 END AS balance").
+		Where("account_id = ?", accID).
+		Take(&acct).Error
+	_ = s.db.Model(&EdgeAccount{}).
+		Select("CASE WHEN balance > 0 THEN balance ELSE 0 END").
+		Where("account_id = ?", accID).
+		Take(&acct).Error
+
+	// 5. Inlined helper executing GORM query builder
+	if err := loadAccountHelper(s.db, accID, &helperBal); err != nil {
+		return err
+	}
+
+	_ = initAcct.ID
+	_ = usr.Name
+	_ = helperBal
+	return nil
+}
+
+//gorm:procedure
+func (s *EdgeBuilderSvc) EarlyReturnSlice(ctx context.Context, itemID uint32) ([]EdgeItemRow, error) {
+	var items []EdgeItemRow
+	if itemID == 0 {
+		return items, nil
+	}
+	if err := s.db.Table("ledger.tmp_Batch_Items_Add").
+		Select("extId, itemId").
+		Where("itemId = ?", itemID).
+		Find(&items).Error; err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+`
+	procs, err := parser.ParseSource(map[string]string{"edge_builder.go": src})
+	if err != nil {
+		t.Fatalf("ParseSource failed: %v", err)
+	}
+	procMap := make(map[string]*parser.Procedure)
+	for _, p := range procs {
+		procMap[p.Name] = p
+	}
+
+	edgeProc := procMap["EdgeQueryOps"]
+	if edgeProc == nil {
+		t.Fatalf("EdgeQueryOps not found")
+	}
+
+	myEdge, err := ToMySQL(edgeProc, "eg1")
+	if err != nil {
+		t.Fatalf("ToMySQL(EdgeQueryOps) failed: %v", err)
+	}
+	myEdgeExpected := []string{
+		`SET v_initAcct_ID = 1;`,
+		`SELECT account_id, balance, end_val, note INTO v_acct_ID, v_acct_Balance, v_acct_End, v_acct_Note FROM appdb.accounts WHERE note != 'why?' AND account_id = p_accID ORDER BY account_id ASC LIMIT 1;`,
+		`SELECT account_id, balance, end_val, note INTO v_acct_ID, v_acct_Balance, v_acct_End, v_acct_Note FROM appdb.accounts WHERE account_id = p_accID LIMIT 1;`,
+		`SELECT account_id, balance, end_val, note INTO v_acct_ID, v_acct_Balance, v_acct_End, v_acct_Note FROM appdb.accounts WHERE account_id = p_accID ORDER BY account_id DESC LIMIT 1;`,
+		`SELECT id, name INTO v_usr_ID, v_usr_Name FROM edge_users WHERE id = "uuid-123" ORDER BY id ASC LIMIT 1;`,
+		`SELECT a.account_id, a.balance, a.end_val, a.note INTO v_acct_ID, v_acct_Balance, v_acct_End, v_acct_Note FROM appdb.accounts a LEFT JOIN appdb.account_types t ON t.id = a.account_id ORDER BY a.account_id ASC LIMIT 1;`,
+		`SELECT CASE WHEN balance > 0 THEN balance ELSE 0 END AS balance INTO v_acct_Balance FROM appdb.accounts WHERE account_id = p_accID LIMIT 1;`,
+		`SELECT account_id, balance, end_val, note INTO v_inl1_helperAcct_ID, v_inl1_helperAcct_Balance, v_inl1_helperAcct_End, v_inl1_helperAcct_Note FROM appdb.accounts WHERE account_id = p_accID ORDER BY account_id ASC LIMIT 1;`,
+		`SET v_helperBal = v_inl1_helperAcct_Balance;`,
+	}
+	for _, want := range myEdgeExpected {
+		if !strings.Contains(myEdge, want) {
+			t.Errorf("MySQL EdgeQueryOps missing %q.\nGot:\n%s", want, myEdge)
+		}
+	}
+	for _, forbidden := range []string{
+		`INTO v_acct_End FROM`,
+		`WHERE uuid-123`,
+		`SELECT CASE WHEN balance > 0 THEN balance ELSE 0 END INTO v_acct_ID`,
+		`DECLARE v_initAcct `,
+		`DECLARE v_inl1_helperAcct `,
+	} {
+		if strings.Contains(myEdge, forbidden) {
+			t.Errorf("MySQL EdgeQueryOps contains forbidden pattern %q.\nGot:\n%s", forbidden, myEdge)
+		}
+	}
+
+	pgEdge, err := ToPostgres(edgeProc, "eg1")
+	if err != nil {
+		t.Fatalf("ToPostgres(EdgeQueryOps) failed: %v", err)
+	}
+	pgEdgeExpected := []string{
+		`v_initAcct_ID := 1;`,
+		`SELECT account_id, balance, end_val, note INTO v_acct_ID, v_acct_Balance, v_acct_End, v_acct_Note FROM appdb.accounts WHERE note != 'why?' AND account_id = p_accID ORDER BY account_id ASC LIMIT 1;`,
+		`SELECT account_id, balance, end_val, note INTO v_acct_ID, v_acct_Balance, v_acct_End, v_acct_Note FROM appdb.accounts WHERE account_id = p_accID LIMIT 1;`,
+		`SELECT account_id, balance, end_val, note INTO v_acct_ID, v_acct_Balance, v_acct_End, v_acct_Note FROM appdb.accounts WHERE account_id = p_accID ORDER BY account_id DESC LIMIT 1;`,
+		`SELECT id, name INTO v_usr_ID, v_usr_Name FROM edge_users WHERE id = 'uuid-123' ORDER BY id ASC LIMIT 1;`,
+		`SELECT a.account_id, a.balance, a.end_val, a.note INTO v_acct_ID, v_acct_Balance, v_acct_End, v_acct_Note FROM appdb.accounts a LEFT JOIN appdb.account_types t ON t.id = a.account_id ORDER BY a.account_id ASC LIMIT 1;`,
+		`SELECT CASE WHEN balance > 0 THEN balance ELSE 0 END AS balance INTO v_acct_Balance FROM appdb.accounts WHERE account_id = p_accID LIMIT 1;`,
+		`SELECT account_id, balance, end_val, note INTO v_inl1_helperAcct_ID, v_inl1_helperAcct_Balance, v_inl1_helperAcct_End, v_inl1_helperAcct_Note FROM appdb.accounts WHERE account_id = p_accID ORDER BY account_id ASC LIMIT 1;`,
+		`v_helperBal := v_inl1_helperAcct_Balance;`,
+	}
+	for _, want := range pgEdgeExpected {
+		if !strings.Contains(pgEdge, want) {
+			t.Errorf("Postgres EdgeQueryOps missing %q.\nGot:\n%s", want, pgEdge)
+		}
+	}
+	for _, forbidden := range []string{
+		`INTO v_acct_End FROM`,
+		`WHERE uuid-123`,
+		`SELECT CASE WHEN balance > 0 THEN balance ELSE 0 END INTO v_acct_ID`,
+		`v_initAcct TEXT`,
+		`v_inl1_helperAcct TEXT`,
+	} {
+		if strings.Contains(pgEdge, forbidden) {
+			t.Errorf("Postgres EdgeQueryOps contains forbidden pattern %q.\nGot:\n%s", forbidden, pgEdge)
+		}
+	}
+
+	// Early return of slice variable must NEVER emit SELECT v_items / RETURN QUERY SELECT v_items
+	earlyProc := procMap["EarlyReturnSlice"]
+	if earlyProc == nil {
+		t.Fatalf("EarlyReturnSlice not found")
+	}
+	myEarly, err := ToMySQL(earlyProc, "eg2")
+	if err != nil {
+		t.Fatalf("ToMySQL(EarlyReturnSlice) failed: %v", err)
+	}
+	if strings.Contains(myEarly, "v_items") {
+		t.Errorf("MySQL EarlyReturnSlice must never reference undeclared v_items.\nGot:\n%s", myEarly)
+	}
+	if !strings.Contains(myEarly, "LEAVE proc;") {
+		t.Errorf("MySQL EarlyReturnSlice expected early LEAVE proc;.\nGot:\n%s", myEarly)
+	}
+
+	pgEarly, err := ToPostgres(earlyProc, "eg2")
+	if err != nil {
+		t.Fatalf("ToPostgres(EarlyReturnSlice) failed: %v", err)
+	}
+	if strings.Contains(pgEarly, "v_items") {
+		t.Errorf("Postgres EarlyReturnSlice must never reference undeclared v_items.\nGot:\n%s", pgEarly)
+	}
+	if !strings.Contains(pgEarly, "RETURN;") || !strings.Contains(pgEarly, "RETURN QUERY SELECT extId, itemId FROM tmp_Batch_Items_Add WHERE itemId = p_itemID;") {
+		t.Errorf("Postgres EarlyReturnSlice mismatch.\nGot:\n%s", pgEarly)
+	}
+}
+
+func TestBoilerplateErrRecordNotFoundChecks(t *testing.T) {
+	src := `package testpkg
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/user/gormproc"
+	"gorm.io/gorm"
+)
+
+type UserFlagRow struct {
+	Flags uint64 ` + "`gorm:\"column:user_flags\"`" + `
+}
+
+func loadFlagsHelper(tx *gorm.DB, userID uint64, outFlags *uint64) error {
+	var row UserFlagRow
+	if err := tx.Table("appdb.users").Select("user_flags").Where("user_id = ?", userID).Take(&row).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	*outFlags = row.Flags
+	return nil
+}
+
+type ErrCheckSvc struct {
+	gormproc.BaseService
+	db *gorm.DB
+}
+
+//gorm:procedure
+func (s *ErrCheckSvc) CheckUserFlags(ctx context.Context, userID uint64) error {
+	var row UserFlagRow
+	var flags uint64
+
+	// 1. err != nil && !errors.Is(err, gorm.ErrRecordNotFound)
+	if err := s.db.Table("appdb.users").Select("user_flags").Where("user_id = ?", userID).Take(&row).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+
+	// 2. Reversed operand order: !errors.Is(err, gorm.ErrRecordNotFound) && err != nil
+	if err := s.db.Table("appdb.users").Select("user_flags").Where("user_id = ?", userID).Take(&row).Error; !errors.Is(err, gorm.ErrRecordNotFound) && err != nil {
+		return err
+	}
+
+	// 3. err != nil && !errors.Is(err, sql.ErrNoRows) on Row().Scan
+	if err := s.db.Raw("SELECT user_flags FROM appdb.users WHERE user_id = ?", userID).Row().Scan(&flags); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+
+	// 4. Direct inequality: err != nil && err != gorm.ErrRecordNotFound
+	if err := s.db.Table("appdb.users").Select("user_flags").Where("user_id = ?", userID).Take(&row).Error; err != nil && err != gorm.ErrRecordNotFound {
+		return err
+	}
+
+	// 5. Standalone two-line err check with sql.ErrNoRows
+	err := s.db.Raw("SELECT user_flags FROM appdb.users WHERE user_id = ?", userID).Row().Scan(&flags)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+
+	// 6. Inside inlined helper
+	if err := loadFlagsHelper(s.db, userID, &flags); err != nil {
+		return err
+	}
+
+	_ = row.Flags
+	_ = flags
+	return nil
+}
+`
+	procs, err := parser.ParseSource(map[string]string{"errcheck.go": src})
+	if err != nil {
+		t.Fatalf("ParseSource failed: %v", err)
+	}
+	if len(procs) != 1 {
+		t.Fatalf("expected 1 procedure, got %d", len(procs))
+	}
+
+	stripSQLComments := func(s string) string {
+		var lines []string
+		for _, line := range strings.Split(s, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "--") {
+				continue
+			}
+			lines = append(lines, line)
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	mySQL, err := ToMySQL(procs[0], "ec1")
+	if err != nil {
+		t.Fatalf("ToMySQL failed: %v", err)
+	}
+	mySQLCode := stripSQLComments(mySQL)
+	for _, forbidden := range []string{"v_err", "errors.Is", "ErrRecordNotFound", "ErrNoRows", "IF "} {
+		if strings.Contains(mySQLCode, forbidden) {
+			t.Errorf("MySQL output must not contain boilerplate error check %q.\nGot:\n%s", forbidden, mySQL)
+		}
+	}
+	if !strings.Contains(mySQL, "SELECT user_flags INTO v_row_Flags FROM appdb.users WHERE user_id = p_userID LIMIT 1;") ||
+		!strings.Contains(mySQL, "SELECT user_flags INTO v_flags FROM appdb.users WHERE user_id = p_userID;") {
+		t.Errorf("MySQL output missing expected SELECT INTO statements.\nGot:\n%s", mySQL)
+	}
+
+	pgSQL, err := ToPostgres(procs[0], "ec1")
+	if err != nil {
+		t.Fatalf("ToPostgres failed: %v", err)
+	}
+	pgSQLCode := stripSQLComments(pgSQL)
+	for _, forbidden := range []string{"v_err", "errors.Is", "ErrRecordNotFound", "ErrNoRows"} {
+		if strings.Contains(pgSQLCode, forbidden) {
+			t.Errorf("Postgres output must not contain boilerplate error check %q.\nGot:\n%s", forbidden, pgSQL)
+		}
+	}
+	if !strings.Contains(pgSQL, "SELECT user_flags INTO v_row_Flags FROM appdb.users WHERE user_id = p_userID LIMIT 1;") ||
+		!strings.Contains(pgSQL, "SELECT user_flags INTO v_flags FROM appdb.users WHERE user_id = p_userID;") {
+		t.Errorf("Postgres output missing expected SELECT INTO statements.\nGot:\n%s", pgSQL)
 	}
 }
 

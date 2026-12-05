@@ -60,6 +60,31 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 		}
 	}
 
+	varCtx := collectProcVarContext(proc, fn, analysis, "mysql")
+	for varName, ls := range varCtx.LocalStructs {
+		for _, fi := range ls.Fields {
+			varSQLTypes[varName+"_"+fi.GoName] = fi.SQLType
+		}
+	}
+
+	declaredVars := make(map[string]bool)
+	declareStructField := func(varName string, fi structFieldInfo) {
+		flatName := varName + "_" + fi.GoName
+		if declaredVars[flatName] {
+			return
+		}
+		declaredVars[flatName] = true
+		localVarMap[flatName] = true
+		varSQLTypes[flatName] = fi.SQLType
+		def := ""
+		if !fi.IsPointer && strings.ToUpper(fi.SQLType) != "JSON" {
+			if zeroVal := defaultZeroValueForSQLType(fi.SQLType); zeroVal != "" {
+				def = " DEFAULT " + zeroVal
+			}
+		}
+		declsBuf.WriteString(fmt.Sprintf("DECLARE v_%s %s%s;\n", flatName, fi.SQLType, def))
+	}
+
 	var extractArg func(expr ast.Expr) string
 	extractArg = func(expr ast.Expr) string {
 		if expr == nil {
@@ -88,7 +113,7 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 			if strings.HasPrefix(e.Name, "cConst_") || strings.HasPrefix(e.Name, "eError_") {
 				return e.Name
 			}
-			if e.Name == "i" || e.Name == "m_i" || e.Name == "m_i2" || e.Name == "val" || e.Name == "absAmt" || e.Name == "fee" || e.Name == "jpCont" || e.Name == "mappedType" || e.Name == "amtNeg" || e.Name == "extAmount1" || e.Name == "extAmount2" || strings.HasPrefix(e.Name, "p_ext") {
+			if e.Name == "i" || e.Name == "m_i" || e.Name == "m_i2" || e.Name == "val" || e.Name == "absAmt" || e.Name == "fee" || e.Name == "mappedType" || e.Name == "amtNeg" || e.Name == "extAmount1" || e.Name == "extAmount2" || strings.HasPrefix(e.Name, "p_ext") {
 				return "v_" + e.Name
 			}
 			if strings.HasPrefix(e.Name, "i_") || strings.HasPrefix(e.Name, "io_") {
@@ -148,6 +173,19 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 			return x + " " + op + " " + y
 		case *ast.ParenExpr:
 			return "(" + extractArg(e.X) + ")"
+		case *ast.SelectorExpr:
+			if xId, ok := e.X.(*ast.Ident); ok {
+				if ls, ok := varCtx.LocalStructs[xId.Name]; ok {
+					if fi, ok := ls.FieldByGo[e.Sel.Name]; ok {
+						declareStructField(xId.Name, fi)
+					}
+					return "v_" + xId.Name + "_" + e.Sel.Name
+				}
+				if varCtx.ReturnVarNames[xId.Name] {
+					return "v_" + e.Sel.Name
+				}
+			}
+			return "v_" + e.Sel.Name
 		case *ast.CallExpr:
 			// 1. Check for Go type cast: e.g. uint64(x), uint32(x), float64(x)
 			castTypes := map[string]bool{
@@ -225,30 +263,8 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 						return "LAST_INSERT_ID()"
 					case "RowCount":
 						return "ROW_COUNT()"
-					case "CasinogameFeeCurrent":
-						return "pokermem.CasinogameFeeCurrent(" + extractArg(e.Args[0]) + ")"
-					case "CasinogameCalcJackpotContribution":
-						return "casinodb.Casinogame_calcJackpotContribution(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
 					case "JSONOverlaps":
 						return "JSON_OVERLAPS(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "GlobHasBits":
-						return "pokermem.GlobHasBits(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonString":
-						return "pokermem.FromJson_string(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonStringOptional":
-						return "pokermem.FromJson_string_optional(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonInt64Optional":
-						return "pokermem.FromJson_int64_optional(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonArray":
-						return "pokermem.FromJson_array(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonObject":
-						return "pokermem.FromJson_object(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonInt64":
-						return "pokermem.FromJson_int64(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonUint64":
-						return "pokermem.FromJson_uint64(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
-					case "FromJsonUint64Optional":
-						return "pokermem.FromJson_uint64_optional(" + extractArg(e.Args[0]) + ", " + extractArg(e.Args[1]) + ")"
 					case "Decimal", "JSON":
 						if len(e.Args) == 1 {
 							return extractArg(e.Args[0])
@@ -453,22 +469,21 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 
 	varComments := make(map[string]string)
 	returnFieldTypes := extractReturnStructFieldTypes(proc, "mysql")
-	declaredVars := make(map[string]bool)
 	topLevelInitedVars := make(map[string]bool)
 	declareVar := func(name string, typeNode ast.Expr, valExpr ast.Expr) {
-		if declaredVars[name] || name == "res" || name == "err" || name == "_" || name == "tx" || isGormDBTypeExpr(typeNode) {
+		if declaredVars[name] || name == "res" || name == "err" || name == "_" || name == "tx" || isGormDBTypeExpr(typeNode) ||
+			varCtx.LocalStructs[name] != nil || varCtx.SliceVars[name] || (varCtx.ReturnVarNames[name] && varCtx.ReturnStruct != nil) {
 			return
 		}
 		declaredVars[name] = true
 		localVarMap[name] = true
 
-		typ := resolveSQLVarType(typeNode, valExpr, name, "mysql", varSQLTypes)
+		typ, isPtr := resolveSQLVarTypeWithProc(proc, typeNode, valExpr, name, "mysql", varSQLTypes)
 		if retTyp, ok := returnFieldTypes[name]; ok {
 			typ = retTyp
 		}
 		varSQLTypes[name] = typ
 
-		_, isPtr := typeNode.(*ast.StarExpr)
 		isAddr := false
 		if u, ok := valExpr.(*ast.UnaryExpr); ok && u.Op == token.AND {
 			isAddr = true
@@ -507,50 +522,31 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 		bodyBuf.WriteString(fmt.Sprintf("SELECT %s;\n", strings.Join(selectCols, ", ")))
 		emittedResSelect = true
 	}
+	hasSelectInto := false
 	emitQuery := func(expr ast.Expr) bool {
-		if sel, ok := expr.(*ast.SelectorExpr); ok && sel.Sel.Name == "Error" {
-			expr = sel.X
-		}
-
-		call, ok := expr.(*ast.CallExpr)
-		if !ok {
+		pq := parseGormQueryChain(proc, expr, "mysql", varCtx, extractArg, declareStructField)
+		if pq == nil {
 			return false
 		}
-
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Scan" {
-			if innerCall, ok := sel.X.(*ast.CallExpr); ok {
-				call = innerCall
+		switch pq.Kind {
+		case gormQuerySelectInto:
+			emitMySQLSelectIntoQuery(&bodyBuf, pq.SQL, pq.IntoVars, pq.IsMultiline)
+			hasSelectInto = true
+			return true
+		case gormQuerySelectResult:
+			if len(resFields) > 0 && !emittedResSelect {
+				emitResFieldsSelect()
 			}
-		}
-
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Exec" || sel.Sel.Name == "Raw") {
-			if len(call.Args) > 0 {
-				if lit, ok := call.Args[0].(*ast.BasicLit); ok {
-					rawQuery := strings.Trim(lit.Value, "`\"")
-					isMultiline := strings.Contains(rawQuery, "\n")
-					query := normalizeQueryForMySQL(rawQuery)
-					if isMultiline {
-						query = dedentSQL(query)
-					}
-					for i := 1; i < len(call.Args); i++ {
-						query = strings.Replace(query, "?", extractArg(call.Args[i]), 1)
-					}
-					queryUpper := strings.ToUpper(strings.TrimSpace(query))
-					if strings.HasPrefix(queryUpper, "SELECT") {
-						if len(resFields) > 0 && !emittedResSelect {
-							emitResFieldsSelect()
-						}
-						hasEmittedSelect = true
-					}
-					bodyBuf.WriteString(query + ";\n")
-					return true
-				}
-			}
+			hasEmittedSelect = true
+			bodyBuf.WriteString(pq.SQL + ";\n")
+			return true
+		case gormQueryExec:
+			bodyBuf.WriteString(pq.SQL + ";\n")
+			return true
 		}
 		return false
 	}
 
-	hasSelectInto := false
 	emitSelectInto := func(call *ast.CallExpr) bool {
 		if len(call.Args) < 2 {
 			return false
@@ -750,6 +746,30 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 								val = vSpec.Values[0]
 							}
 							declareVar(name.Name, vSpec.Type, val)
+							if ls := varCtx.LocalStructs[name.Name]; ls != nil {
+								if val != nil {
+									litExpr := val
+									if u, ok := litExpr.(*ast.UnaryExpr); ok && u.Op == token.AND {
+										litExpr = u.X
+									}
+									if comp, ok := litExpr.(*ast.CompositeLit); ok {
+										for _, elt := range comp.Elts {
+											if kv, ok := elt.(*ast.KeyValueExpr); ok {
+												if keyId, ok := kv.Key.(*ast.Ident); ok {
+													if fi, ok := ls.FieldByGo[keyId.Name]; ok {
+														declareStructField(name.Name, fi)
+													}
+													bodyBuf.WriteString(fmt.Sprintf("SET v_%s_%s = %s;\n", name.Name, keyId.Name, extractArg(kv.Value)))
+												}
+											}
+										}
+									}
+								}
+								continue
+							}
+							if varCtx.SliceVars[name.Name] || (varCtx.ReturnVarNames[name.Name] && varCtx.ReturnStruct != nil) {
+								continue
+							}
 							if name.Name != "_" && name.Name != "res" && name.Name != "err" && name.Name != "tx" && !isGormDBTypeExpr(vSpec.Type) && val != nil {
 								if isNonLiteralVarInit(val) || len(loopStack) > 0 || !topLevelInitedVars[name.Name] || strings.EqualFold(varSQLTypes[name.Name], "JSON") {
 									bodyBuf.WriteString(fmt.Sprintf("SET v_%s = %s;\n", name.Name, extractArg(val)))
@@ -811,7 +831,26 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 					lhsExpr = star.X
 				}
 				if id, ok := lhsExpr.(*ast.Ident); ok {
-					if id.Name == "res" && len(s.Rhs) > 0 {
+					if ls := varCtx.LocalStructs[id.Name]; ls != nil && len(s.Rhs) > 0 {
+						rhsExpr := s.Rhs[0]
+						if u, ok := rhsExpr.(*ast.UnaryExpr); ok && u.Op == token.AND {
+							rhsExpr = u.X
+						}
+						if comp, ok := rhsExpr.(*ast.CompositeLit); ok {
+							for _, elt := range comp.Elts {
+								if kv, ok := elt.(*ast.KeyValueExpr); ok {
+									if keyId, ok := kv.Key.(*ast.Ident); ok {
+										if fi, ok := ls.FieldByGo[keyId.Name]; ok {
+											declareStructField(id.Name, fi)
+										}
+										bodyBuf.WriteString(fmt.Sprintf("SET v_%s_%s = %s;\n", id.Name, keyId.Name, extractArg(kv.Value)))
+									}
+								}
+							}
+							return
+						}
+					}
+					if (id.Name == "res" || (varCtx.ReturnVarNames[id.Name] && varCtx.ReturnStruct != nil)) && len(s.Rhs) > 0 {
 						if comp, ok := s.Rhs[0].(*ast.CompositeLit); ok {
 							for _, elt := range comp.Elts {
 								if kv, ok := elt.(*ast.KeyValueExpr); ok {
@@ -842,20 +881,31 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 					}
 				} else if sel, ok := lhsExpr.(*ast.SelectorExpr); ok {
 					fieldName := sel.Sel.Name
-					lhs = "v_" + fieldName
-					// Track struct result assignments (e.g. res.RoundID = ...)
-					if xId, ok := sel.X.(*ast.Ident); ok && xId.Name == "res" {
-						if !resFieldSet[fieldName] {
-							resFieldSet[fieldName] = true
-							resFields = append(resFields, fieldName)
-						}
-						if !declaredVars[fieldName] {
-							var rhs ast.Expr
-							if len(s.Rhs) > 0 {
-								rhs = s.Rhs[0]
+					if xId, ok := sel.X.(*ast.Ident); ok {
+						if ls := varCtx.LocalStructs[xId.Name]; ls != nil {
+							if fi, ok := ls.FieldByGo[fieldName]; ok {
+								declareStructField(xId.Name, fi)
 							}
-							declareVar(fieldName, nil, rhs)
+							lhs = "v_" + xId.Name + "_" + fieldName
+						} else {
+							lhs = "v_" + fieldName
+							// Track struct result assignments (e.g. res.RoundID = ...)
+							if xId.Name == "res" || (varCtx.ReturnVarNames[xId.Name] && varCtx.ReturnStruct != nil) {
+								if !resFieldSet[fieldName] {
+									resFieldSet[fieldName] = true
+									resFields = append(resFields, fieldName)
+								}
+								if !declaredVars[fieldName] {
+									var rhs ast.Expr
+									if len(s.Rhs) > 0 {
+										rhs = s.Rhs[0]
+									}
+									declareVar(fieldName, nil, rhs)
+								}
+							}
 						}
+					} else {
+						lhs = "v_" + fieldName
 					}
 				}
 			}
@@ -874,53 +924,6 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 								arg1 := extractArg(call.Args[0])
 								arg2 := extractArg(call.Args[1])
 								bodyBuf.WriteString(fmt.Sprintf("SET %s = JSON_LENGTH(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonString" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("SET %s = pokermem.FromJson_string(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonStringOptional" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("SET %s = pokermem.FromJson_string_optional(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonArray" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("SET %s = pokermem.FromJson_array(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonObject" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("SET %s = pokermem.FromJson_object(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonInt64" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("SET %s = pokermem.FromJson_int64(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonInt64Optional" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("SET %s = pokermem.FromJson_int64_optional(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonUint64" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("SET %s = pokermem.FromJson_uint64(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonUint64Optional" {
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("SET %s = pokermem.FromJson_uint64_optional(%s, %s);\n", lhs, arg1, arg2))
-								return
-							} else if sel.Sel.Name == "FromJsonDecimalOptionalNullable" {
-								out1 := "v_" + s.Lhs[0].(*ast.Ident).Name
-								out2 := "v_" + s.Lhs[1].(*ast.Ident).Name
-								arg1 := extractArg(call.Args[0])
-								arg2 := extractArg(call.Args[1])
-								bodyBuf.WriteString(fmt.Sprintf("CALL pokermem.FromJson_decimal_optional_nullable(%s, %s, %s, %s);\n", arg1, arg2, out1, out2))
 								return
 							}
 						}
@@ -1066,8 +1069,8 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 				}
 			}
 
-			// If init handled a query/subprocedure and condition is standard error check, omit empty IF block
-			if handledInit && isErrCheck(s.Cond) && isBoilerplateErrorReturn(s.Body) && s.Else == nil {
+			// If init handled a query/subprocedure (or standalone err check) and condition is standard error check, omit empty IF block
+			if (handledInit || s.Init == nil) && isErrCheck(s.Cond) && isBoilerplateErrorReturn(s.Body) && s.Else == nil {
 				return
 			}
 
@@ -1145,7 +1148,7 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 					}
 				}
 				if idx == 0 && analysis != nil && analysis.ReturnsResult {
-					if id, ok := res.(*ast.Ident); !ok || (id.Name != "res" && id.Name != "nil" && id.Name != "err") {
+					if id, ok := res.(*ast.Ident); !ok || (id.Name != "res" && id.Name != "nil" && id.Name != "err" && !varCtx.SliceVars[id.Name] && !(varCtx.ReturnVarNames[id.Name] && varCtx.ReturnStruct != nil)) {
 						scalarRetExpr = extractArg(res)
 					}
 				}

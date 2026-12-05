@@ -50,11 +50,30 @@ type expandCtx struct {
 }
 
 type inlineEngine struct {
-	prog              *Program
-	rootProc          *Procedure
-	rootRecvNamed     *types.Named
-	counter           int
-	externalCallNames map[*ast.CallExpr]string
+	prog                  *Program
+	rootProc              *Procedure
+	rootRecvNamed         *types.Named
+	counter               int
+	externalCallNames     map[*ast.CallExpr]string
+	externalCallReturnAST map[*ast.CallExpr]ast.Expr
+	inlinedVarTypes       map[string]types.Type
+	modelTableNames       map[*ast.CallExpr]string
+}
+
+func (e *inlineEngine) recordExternalCall(rewCall *ast.CallExpr, cc *classifiedCall) {
+	if rewCall == nil || cc == nil {
+		return
+	}
+	if cc.extProcName != "" && e.externalCallNames != nil {
+		e.externalCallNames[rewCall] = cc.extProcName
+	}
+	if e.externalCallReturnAST != nil && cc.target != nil && cc.target.Decl != nil &&
+		cc.target.Decl.Type != nil && cc.target.Decl.Type.Results != nil && len(cc.target.Decl.Type.Results.List) > 0 {
+		retAST := cc.target.Decl.Type.Results.List[0].Type
+		if retAST != nil {
+			e.externalCallReturnAST[rewCall] = cloneExprBasic(retAST)
+		}
+	}
 }
 
 // ResolveAndInline validates the full transitive call graph of proc (including interface
@@ -73,6 +92,15 @@ func ResolveAndInline(proc *Procedure) (*ast.FuncDecl, error) {
 	}
 	if proc.ExternalCallNames == nil {
 		proc.ExternalCallNames = make(map[*ast.CallExpr]string)
+	}
+	if proc.ExternalCallReturnAST == nil {
+		proc.ExternalCallReturnAST = make(map[*ast.CallExpr]ast.Expr)
+	}
+	if proc.InlinedVarTypes == nil {
+		proc.InlinedVarTypes = make(map[string]types.Type)
+	}
+	if proc.ModelTableNames == nil {
+		proc.ModelTableNames = make(map[*ast.CallExpr]string)
 	}
 
 	var rootRecvNamed *types.Named
@@ -93,10 +121,13 @@ func ResolveAndInline(proc *Procedure) (*ast.FuncDecl, error) {
 	}
 
 	eng := &inlineEngine{
-		prog:              proc.Program,
-		rootProc:          proc,
-		rootRecvNamed:     rootRecvNamed,
-		externalCallNames: proc.ExternalCallNames,
+		prog:                  proc.Program,
+		rootProc:              proc,
+		rootRecvNamed:         rootRecvNamed,
+		externalCallNames:     proc.ExternalCallNames,
+		externalCallReturnAST: proc.ExternalCallReturnAST,
+		inlinedVarTypes:       proc.InlinedVarTypes,
+		modelTableNames:       proc.ModelTableNames,
 	}
 
 	var rootConcreteRecv types.Type
@@ -195,6 +226,22 @@ func isGormDBType(t types.Type) bool {
 	return named.Obj().Name() == "DB" && named.Obj().Pkg().Path() == "gorm.io/gorm"
 }
 
+func isSQLRowType(t types.Type) bool {
+	named := unwrapNamed(t)
+	if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
+		return false
+	}
+	return named.Obj().Name() == "Row" && named.Obj().Pkg().Path() == "database/sql"
+}
+
+func isGormClauseType(t types.Type) bool {
+	named := unwrapNamed(t)
+	if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
+		return false
+	}
+	return named.Obj().Pkg().Path() == "gorm.io/gorm/clause"
+}
+
 func isContextType(t types.Type) bool {
 	named := unwrapNamed(t)
 	if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
@@ -215,8 +262,30 @@ func isNonErrorInterface(t types.Type) bool {
 	return ok
 }
 
+func hasNonTablerMethod(named *types.Named) bool {
+	checkSet := func(ms *types.MethodSet) bool {
+		for i := 0; i < ms.Len(); i++ {
+			fn, ok := ms.At(i).Obj().(*types.Func)
+			if !ok {
+				continue
+			}
+			if fn.Name() == "TableName" {
+				if sig, ok := fn.Type().(*types.Signature); ok &&
+					(sig.Params() == nil || sig.Params().Len() == 0) &&
+					sig.Results() != nil && sig.Results().Len() == 1 &&
+					sig.Results().At(0).Type().String() == "string" {
+					continue
+				}
+			}
+			return true
+		}
+		return false
+	}
+	return checkSet(types.NewMethodSet(named)) || checkSet(types.NewMethodSet(types.NewPointer(named)))
+}
+
 func isHelperOrServiceStruct(t types.Type) bool {
-	if t == nil || isGormDBType(t) || isContextType(t) {
+	if t == nil || isGormDBType(t) || isContextType(t) || isGormClauseType(t) {
 		return false
 	}
 	named := unwrapNamed(t)
@@ -227,9 +296,6 @@ func isHelperOrServiceStruct(t types.Type) bool {
 	if !ok {
 		return false
 	}
-	if named.NumMethods() > 0 || types.NewMethodSet(types.NewPointer(named)).Len() > 0 {
-		return true
-	}
 	for i := 0; i < st.NumFields(); i++ {
 		ft := st.Field(i).Type()
 		if isGormDBType(ft) || isNonErrorInterface(ft) {
@@ -239,7 +305,108 @@ func isHelperOrServiceStruct(t types.Type) bool {
 			return true
 		}
 	}
-	return false
+	return hasNonTablerMethod(named)
+}
+
+func unwrapStructType(t types.Type) (*types.Struct, bool) {
+	for t != nil {
+		if ptr, ok := t.(*types.Pointer); ok {
+			t = ptr.Elem()
+			continue
+		}
+		break
+	}
+	if t == nil {
+		return nil, false
+	}
+	st, ok := t.Underlying().(*types.Struct)
+	return st, ok
+}
+
+// DefaultGormTableName converts a Go struct name (e.g. UserAccount) to GORM's default
+// snake_case pluralized table name (e.g. user_accounts).
+func DefaultGormTableName(name string) string {
+	if name == "" {
+		return ""
+	}
+	var out strings.Builder
+	runes := []rune(name)
+	for i, r := range runes {
+		isUpper := r >= 'A' && r <= 'Z'
+		if isUpper {
+			if i > 0 {
+				prev := runes[i-1]
+				prevLower := prev >= 'a' && prev <= 'z'
+				prevDigit := prev >= '0' && prev <= '9'
+				nextLower := i+1 < len(runes) && runes[i+1] >= 'a' && runes[i+1] <= 'z'
+				if prevLower || prevDigit || (prev >= 'A' && prev <= 'Z' && nextLower) {
+					out.WriteByte('_')
+				}
+			}
+			out.WriteRune(r + ('a' - 'A'))
+		} else {
+			out.WriteRune(r)
+		}
+	}
+	snake := out.String()
+	if strings.HasSuffix(snake, "s") || strings.HasSuffix(snake, "x") || strings.HasSuffix(snake, "z") ||
+		strings.HasSuffix(snake, "ch") || strings.HasSuffix(snake, "sh") {
+		return snake + "es"
+	}
+	if strings.HasSuffix(snake, "y") && len(snake) >= 2 {
+		prev := snake[len(snake)-2]
+		if prev != 'a' && prev != 'e' && prev != 'i' && prev != 'o' && prev != 'u' {
+			return snake[:len(snake)-1] + "ies"
+		}
+	}
+	return snake + "s"
+}
+
+// ResolveTypeTableName resolves the SQL table name for a Go model type by inspecting
+// its TableName() string method in prog (if present), or falling back to DefaultGormTableName.
+func ResolveTypeTableName(prog *Program, t types.Type) string {
+	for t != nil {
+		if ptr, ok := t.(*types.Pointer); ok {
+			t = ptr.Elem()
+			continue
+		}
+		if sl, ok := t.(*types.Slice); ok {
+			t = sl.Elem()
+			continue
+		}
+		break
+	}
+	named, ok := t.(*types.Named)
+	if !ok || named == nil || named.Obj() == nil {
+		return ""
+	}
+	if prog != nil {
+		mObj, _, _ := types.LookupFieldOrMethod(named, true, named.Obj().Pkg(), "TableName")
+		if fnObj, ok := mObj.(*types.Func); ok && fnObj != nil {
+			if fi, exists := prog.Funcs[fnObj]; exists && fi.Decl != nil && fi.Decl.Body != nil {
+				for _, st := range fi.Decl.Body.List {
+					if ret, ok := st.(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+						if lit, ok := ret.Results[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+							if unq, err := strconv.Unquote(lit.Value); err == nil && unq != "" {
+								return unq
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return DefaultGormTableName(named.Obj().Name())
+}
+
+func (e *inlineEngine) resolveModelArgTableName(ctx *expandCtx, arg ast.Expr) string {
+	if ctx == nil || ctx.fn == nil || ctx.fn.Info == nil || arg == nil {
+		return ""
+	}
+	if tv, ok := ctx.fn.Info.Types[arg]; ok && tv.Type != nil {
+		return ResolveTypeTableName(e.prog, tv.Type)
+	}
+	return ""
 }
 
 func isFactoryStructReturn(t types.Type) bool {
@@ -269,7 +436,8 @@ func bodyContainsGormSQL(body *ast.BlockStmt) bool {
 		}
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 			switch sel.Sel.Name {
-			case "Exec", "Raw", "SelectInto", "Transaction":
+			case "Exec", "Raw", "SelectInto", "Transaction",
+				"Table", "Model", "First", "Take", "Last", "Find", "Pluck", "Count", "Scan", "Row":
 				found = true
 				return false
 			}
@@ -737,15 +905,27 @@ func (e *inlineEngine) classifyCall(ctx *expandCtx, call *ast.CallExpr) (*classi
 		return nil, fmt.Errorf("invalid function signature on '%s' (call chain: %s)", fnObj.Name(), formatChain(ctx.callChain))
 	}
 
-	// 3. GORM *gorm.DB methods
+	// 3. GORM *gorm.DB & *sql.Row methods
 	if sig.Recv() != nil && isGormDBType(sig.Recv().Type()) {
 		switch fnObj.Name() {
 		case "Transaction":
 			return &classifiedCall{kind: callKindTxBlock}, nil
-		case "Exec", "Raw", "Scan", "Row", "Rows", "WithContext":
+		case "Exec", "Raw", "Scan", "Row", "Rows", "WithContext",
+			"Table", "Model",
+			"Select", "Distinct", "Where", "Or", "Not", "Joins",
+			"Group", "Having", "Order", "Limit", "Offset", "Clauses",
+			"First", "Take", "Last", "Find", "Pluck", "Count":
 			return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
 		default:
-			return nil, fmt.Errorf("unsupported *gorm.DB method '%s' in SQL procedure (call chain: %s); use tx.Exec, tx.Raw, or gormproc.SelectInto", fnObj.Name(), formatChain(ctx.callChain))
+			return nil, fmt.Errorf("unsupported *gorm.DB method '%s' in SQL procedure (call chain: %s); use GORM query builder methods, tx.Exec, tx.Raw, or gormproc.SelectInto", fnObj.Name(), formatChain(ctx.callChain))
+		}
+	}
+	if sig.Recv() != nil && isSQLRowType(sig.Recv().Type()) {
+		switch fnObj.Name() {
+		case "Scan", "Err":
+			return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
+		default:
+			return nil, fmt.Errorf("unsupported *sql.Row method '%s' in SQL procedure (call chain: %s)", fnObj.Name(), formatChain(ctx.callChain))
 		}
 	}
 
@@ -761,7 +941,7 @@ func (e *inlineEngine) classifyCall(ctx *expandCtx, call *ast.CallExpr) (*classi
 	if pkgPath == "fmt" && (fnObj.Name() == "Sprintf" || fnObj.Name() == "Errorf") {
 		return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
 	}
-	if pkgPath == "errors" && fnObj.Name() == "New" {
+	if pkgPath == "errors" && (fnObj.Name() == "New" || fnObj.Name() == "Is") {
 		return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
 	}
 	if pkgPath == "math" {
@@ -1129,25 +1309,54 @@ func isErrorPropagationReturn(ret *ast.ReturnStmt) bool {
 	return false
 }
 
+func isBoilerplateErrCond(expr ast.Expr) bool {
+	for {
+		if p, ok := expr.(*ast.ParenExpr); ok {
+			expr = p.X
+			continue
+		}
+		break
+	}
+	if bin, ok := expr.(*ast.BinaryExpr); ok {
+		if bin.Op == token.NEQ {
+			if id, ok := bin.X.(*ast.Ident); ok && id.Name == "err" {
+				return true
+			}
+			if id, ok := bin.Y.(*ast.Ident); ok && id.Name == "err" {
+				return true
+			}
+		}
+		if bin.Op == token.LAND {
+			return isBoilerplateErrCond(bin.X) && isBoilerplateErrCond(bin.Y)
+		}
+	}
+	if un, ok := expr.(*ast.UnaryExpr); ok && un.Op == token.NOT {
+		inner := un.X
+		for {
+			if p, ok := inner.(*ast.ParenExpr); ok {
+				inner = p.X
+				continue
+			}
+			break
+		}
+		if call, ok := inner.(*ast.CallExpr); ok && len(call.Args) >= 1 {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Is" {
+				if pkgId, ok := sel.X.(*ast.Ident); ok && pkgId.Name == "errors" {
+					if arg0, ok := call.Args[0].(*ast.Ident); ok && arg0.Name == "err" {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 func isBoilerplateErrIf(ifStmt *ast.IfStmt) bool {
 	if ifStmt.Else != nil {
 		return false
 	}
-	bin, ok := ifStmt.Cond.(*ast.BinaryExpr)
-	if !ok || bin.Op != token.NEQ {
-		return false
-	}
-	isErr := false
-	if id, ok := bin.X.(*ast.Ident); ok && id.Name == "err" {
-		if idY, ok := bin.Y.(*ast.Ident); ok && idY.Name == "nil" {
-			isErr = true
-		}
-	} else if id, ok := bin.Y.(*ast.Ident); ok && id.Name == "err" {
-		if idX, ok := bin.X.(*ast.Ident); ok && idX.Name == "nil" {
-			isErr = true
-		}
-	}
-	if !isErr {
+	if !isBoilerplateErrCond(ifStmt.Cond) {
 		return false
 	}
 	if len(ifStmt.Body.List) != 1 {
@@ -1486,13 +1695,16 @@ func (e *inlineEngine) expandStmt(ctx *expandCtx, stmt ast.Stmt, isRoot bool, is
 					if ren, ok := ctx.localRename[obj]; ok {
 						targetName = ren
 					}
+					if e.inlinedVarTypes != nil {
+						e.inlinedVarTypes[targetName] = obj.Type()
+					}
 				}
 				var typExpr ast.Expr
 				if obj != nil && name.Name != "res" {
 					typExpr = typeToASTExpr(obj.Type())
 				}
 				if vs.Type != nil {
-					// Preserve gormproc.JSON / gormproc.Decimal / *gormproc.Decimal / *gormproc.JSON / struct types on original declarations
+					// Preserve gormproc.JSON / gormproc.Decimal / *gormproc.Decimal / *gormproc.JSON / struct / slice types on original declarations
 					if sel, ok := vs.Type.(*ast.SelectorExpr); ok {
 						typExpr = &ast.SelectorExpr{X: cloneExprBasic(sel.X), Sel: &ast.Ident{Name: sel.Sel.Name}}
 					} else if star, ok := vs.Type.(*ast.StarExpr); ok {
@@ -1500,9 +1712,19 @@ func (e *inlineEngine) expandStmt(ctx *expandCtx, stmt ast.Stmt, isRoot bool, is
 							typExpr = &ast.StarExpr{
 								X: &ast.SelectorExpr{X: cloneExprBasic(sel.X), Sel: &ast.Ident{Name: sel.Sel.Name}},
 							}
+						} else if obj != nil {
+							if _, isSt := unwrapStructType(obj.Type()); isSt {
+								typExpr = cloneExprBasic(vs.Type)
+							}
 						}
 					} else if name.Name == "res" {
 						typExpr = cloneExprBasic(vs.Type)
+					} else if obj != nil {
+						if _, isSt := unwrapStructType(obj.Type()); isSt {
+							typExpr = cloneExprBasic(vs.Type)
+						} else if _, isSl := obj.Type().Underlying().(*types.Slice); isSl {
+							typExpr = cloneExprBasic(vs.Type)
+						}
 					}
 				}
 
@@ -1549,9 +1771,7 @@ func (e *inlineEngine) expandStmt(ctx *expandCtx, stmt ast.Stmt, isRoot bool, is
 				if err != nil {
 					return nil, false, err
 				}
-				if cc.extProcName != "" {
-					e.externalCallNames[rewrittenCall] = cc.extProcName
-				}
+				e.recordExternalCall(rewrittenCall, cc)
 				return append(liftStmts, &ast.ExprStmt{X: rewrittenCall}), false, nil
 			}
 		}
@@ -1630,9 +1850,7 @@ func (e *inlineEngine) expandStmt(ctx *expandCtx, stmt ast.Stmt, isRoot bool, is
 					if err != nil {
 						return nil, false, err
 					}
-					if cc.extProcName != "" {
-						e.externalCallNames[rewCall] = cc.extProcName
-					}
+					e.recordExternalCall(rewCall, cc)
 					// If `err := s.subProc.Foo(...)`, emit as standalone ExprStmt so CALL is emitted cleanly
 					if len(s.Lhs) == 1 {
 						if id, ok := s.Lhs[0].(*ast.Ident); ok && (id.Name == "err" || id.Name == "_") {
@@ -1655,6 +1873,9 @@ func (e *inlineEngine) expandStmt(ctx *expandCtx, stmt ast.Stmt, isRoot bool, is
 					if ren, ok := ctx.localRename[obj]; ok {
 						tName = ren
 						tok = token.ASSIGN
+					}
+					if e.inlinedVarTypes != nil {
+						e.inlinedVarTypes[tName] = obj.Type()
 					}
 					if !isRoot {
 						preStmts = append(preStmts, makeVarDeclStmt(tName, typeToASTExpr(obj.Type()), nil))
@@ -1734,9 +1955,7 @@ func (e *inlineEngine) expandStmt(ctx *expandCtx, stmt ast.Stmt, isRoot bool, is
 						if err != nil {
 							return nil, false, err
 						}
-						if cc.extProcName != "" {
-							e.externalCallNames[rewCall] = cc.extProcName
-						}
+						e.recordExternalCall(rewCall, cc)
 						preStmts = append(preStmts, liftArgs...)
 						newInit = &ast.AssignStmt{
 							Lhs: []ast.Expr{&ast.Ident{Name: "err"}},
@@ -2073,6 +2292,21 @@ func (e *inlineEngine) expandTxCall(ctx *expandCtx, call *ast.CallExpr, isRoot b
 
 func (e *inlineEngine) rewriteCallArgs(ctx *expandCtx, call *ast.CallExpr) (*ast.CallExpr, []ast.Stmt, error) {
 	var liftStmts []ast.Stmt
+	var newFun ast.Expr
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+		if _, innerIsCall := sel.X.(*ast.CallExpr); innerIsCall {
+			rewX, liftX, err := e.rewriteAndLiftExpr(ctx, sel.X)
+			if err != nil {
+				return nil, nil, err
+			}
+			liftStmts = append(liftStmts, liftX...)
+			newFun = &ast.SelectorExpr{X: rewX, Sel: &ast.Ident{Name: sel.Sel.Name}}
+		} else {
+			newFun = e.rewriteExprSimple(ctx, call.Fun)
+		}
+	} else {
+		newFun = e.rewriteExprSimple(ctx, call.Fun)
+	}
 	var newArgs []ast.Expr
 	for _, arg := range call.Args {
 		rewArg, lift, err := e.rewriteAndLiftExpr(ctx, arg)
@@ -2082,11 +2316,16 @@ func (e *inlineEngine) rewriteCallArgs(ctx *expandCtx, call *ast.CallExpr) (*ast
 		liftStmts = append(liftStmts, lift...)
 		newArgs = append(newArgs, rewArg)
 	}
-	newFun := e.rewriteExprSimple(ctx, call.Fun)
-	return &ast.CallExpr{
+	rewCall := &ast.CallExpr{
 		Fun:  newFun,
 		Args: newArgs,
-	}, liftStmts, nil
+	}
+	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Model" && len(call.Args) == 1 {
+		if tbl := e.resolveModelArgTableName(ctx, call.Args[0]); tbl != "" && e.modelTableNames != nil {
+			e.modelTableNames[rewCall] = tbl
+		}
+	}
+	return rewCall, liftStmts, nil
 }
 
 func (e *inlineEngine) rewriteAndLiftExpr(ctx *expandCtx, expr ast.Expr) (ast.Expr, []ast.Stmt, error) {
@@ -2260,8 +2499,8 @@ func (e *inlineEngine) rewriteAndLiftExpr(ctx *expandCtx, expr ast.Expr) (ast.Ex
 		if err != nil {
 			return nil, nil, err
 		}
-		if cc.kind == callKindSubProc && cc.extProcName != "" {
-			e.externalCallNames[rewCall] = cc.extProcName
+		if cc.kind == callKindSubProc {
+			e.recordExternalCall(rewCall, cc)
 		}
 		return rewCall, lift, nil
 	}

@@ -40,6 +40,25 @@ func TestJSONBuiltinPolyfills(t *testing.T) {
 	if gormproc.JSONExtract(app, "$[3]") != "null" {
 		t.Fatalf("JSONArrayAppend[3] nil mismatch: %s", app)
 	}
+	// Empty / "null" root and nested paths
+	if got := gormproc.JSONArrayAppend("", "$", "x"); got != `["x"]` {
+		t.Fatalf("JSONArrayAppend empty root mismatch: %s", got)
+	}
+	if got := gormproc.JSONArrayAppend("null", "$", "x"); got != `["x"]` {
+		t.Fatalf("JSONArrayAppend null root mismatch: %s", got)
+	}
+	if got := gormproc.JSONArrayAppend(`{"items":[1,2]}`, "$.items", 3); got != `{"items":[1,2,3]}` {
+		t.Fatalf("JSONArrayAppend nested $.items mismatch: %s", got)
+	}
+	if got := gormproc.JSONArrayAppend(`{"a":[{"b":["x"]}]}`, "$.a[0].b", "y"); got != `{"a":[{"b":["x","y"]}]}` {
+		t.Fatalf("JSONArrayAppend nested $.a[0].b mismatch: %s", got)
+	}
+	if got := gormproc.JSONArrayAppend(`{"a":1}`, "$.a", 2); got != `{"a":[1,2]}` {
+		t.Fatalf("JSONArrayAppend scalar-to-array wrap mismatch: %s", got)
+	}
+	if got := gormproc.JSONArrayAppend(`{"a":1}`, "$.missing", 2); got != `{"a":1}` {
+		t.Fatalf("JSONArrayAppend missing path should be no-op: %s", got)
+	}
 
 	// 2. JSONSet, JSONInsert, JSONReplace, JSONRemove
 	doc := `{"a": 1, "b": 2}`
@@ -153,23 +172,6 @@ func TestConditionalAndNullBuiltins(t *testing.T) {
 	}
 	if gormproc.IfNullString(nilInt, "<NULL>") != "<NULL>" || gormproc.IfNullString(&v, "<NULL>") != "42" {
 		t.Errorf("IfNullString failed")
-	}
-
-	jsonDoc := `{"meta": {"id": 77, "active": true}, "u64": 18446744073709551615}`
-	if got := gormproc.FromJsonObject(jsonDoc, "$.meta"); got != `{"active":true,"id":77}` {
-		t.Errorf("FromJsonObject mismatch: %s", got)
-	}
-	if got := gormproc.FromJsonObject(jsonDoc, "$.missing"); got != "{}" {
-		t.Errorf("FromJsonObject missing mismatch: %s", got)
-	}
-	if got := gormproc.FromJsonUint64(jsonDoc, "$.meta.id"); got != 77 {
-		t.Errorf("FromJsonUint64 mismatch: %d", got)
-	}
-	if ptr := gormproc.FromJsonUint64Optional(jsonDoc, "$.meta.id"); ptr == nil || *ptr != 77 {
-		t.Errorf("FromJsonUint64Optional mismatch")
-	}
-	if ptr := gormproc.FromJsonUint64Optional(jsonDoc, "$.missing"); ptr != nil {
-		t.Errorf("FromJsonUint64Optional missing expected nil")
 	}
 
 	v2 := int64(100)

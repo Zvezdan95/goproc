@@ -134,15 +134,6 @@ func TestJSONOverlaps(t *testing.T) {
 	}
 }
 
-func TestGlobHasBits(t *testing.T) {
-	if !gormproc.GlobHasBits(0b111, 0b011) {
-		t.Errorf("Expected GlobHasBits(0b111, 0b011) to be true")
-	}
-	if gormproc.GlobHasBits(0b100, 0b011) {
-		t.Errorf("Expected GlobHasBits(0b100, 0b011) to be false")
-	}
-}
-
 func TestSelectIntoValidation(t *testing.T) {
 	err := gormproc.SelectInto(nil, "SELECT 1")
 	if err == nil {

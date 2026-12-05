@@ -443,3 +443,176 @@ func (s *ProcService) CycleProc(ctx context.Context, n int64) error {
 		})
 	}
 }
+
+func TestGormQueryBuilderValidation(t *testing.T) {
+	tests := []struct {
+		name          string
+		src           string
+		wantErr       bool
+		wantErrSubstr string
+	}{
+		{
+			name: "valid_gorm_query_builder_and_sql_row_scan",
+			src: `package testpkg
+import (
+	"context"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type AccountRow struct {
+	ID        uint64  ` + "`gorm:\"column:account_id;primaryKey\"`" + `
+	Balance   float64 ` + "`gorm:\"column:balance\"`" + `
+	AccTypeID uint64  ` + "`gorm:\"column:account_type_id\"`" + `
+}
+
+func (AccountRow) TableName() string {
+	return "appdb.accounts"
+}
+
+type Svc struct {
+	db *gorm.DB
+}
+
+//gorm:procedure
+func (s *Svc) ReadAccounts(ctx context.Context, accID uint64) ([]AccountRow, error) {
+	var rows []AccountRow
+	err := s.db.Transaction(func(tx *gorm.DB) error {
+		var bal float64
+		var accTypeID uint64
+		var cnt int64
+		var acct AccountRow
+
+		if err := tx.WithContext(ctx).Table("appdb.accounts").
+			Select("balance").
+			Where("account_id = ?", accID).
+			Scan(&bal).Error; err != nil {
+			return err
+		}
+
+		if err := tx.Table("appdb.accounts").
+			Select("balance", "account_type_id").
+			Where("account_id = ?", accID).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Row().Scan(&bal, &accTypeID); err != nil {
+			return err
+		}
+
+		if err := tx.Model(&AccountRow{}).
+			Distinct("account_id", "balance", "account_type_id").
+			Joins("LEFT JOIN appdb.account_types t ON t.id = account_type_id").
+			Where("account_id = ?", accID).
+			Or("account_type_id = ?", accTypeID).
+			Not("balance < ?", 0).
+			Group("account_id").
+			Having("COUNT(*) >= ?", 1).
+			Order("account_id DESC").
+			Limit(5).
+			Offset(0).
+			First(&acct).Error; err != nil {
+			return err
+		}
+
+		if err := tx.Model(&AccountRow{}).Where("account_id = ?", accID).Take(&acct).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&AccountRow{}).Last(&acct).Error; err != nil {
+			return err
+		}
+		if err := tx.Table("appdb.accounts").Where("account_id = ?", accID).Pluck("balance", &bal).Error; err != nil {
+			return err
+		}
+		if err := tx.Table("appdb.accounts").Count(&cnt).Error; err != nil {
+			return err
+		}
+		if err := tx.Raw("SELECT balance, account_type_id FROM appdb.accounts WHERE account_id = ?", accID).
+			Row().Scan(&bal, &accTypeID); err != nil {
+			return err
+		}
+		if err := tx.Table("appdb.accounts").Find(&rows).Error; err != nil {
+			return err
+		}
+		_ = cnt
+		_ = acct.Balance
+		return nil
+	})
+	return rows, err
+}
+`,
+			wantErr: false,
+		},
+		{
+			name: "reject_unsupported_automigrate",
+			src: `package testpkg
+import (
+	"context"
+	"gorm.io/gorm"
+)
+type ItemRow struct { ID uint64 }
+type Svc struct { db *gorm.DB }
+//gorm:procedure
+func (s *Svc) BadMigrate(ctx context.Context) error {
+	return s.db.AutoMigrate(&ItemRow{})
+}
+`,
+			wantErr:       true,
+			wantErrSubstr: "unsupported *gorm.DB method 'AutoMigrate'",
+		},
+		{
+			name: "reject_unsupported_debug_mid_chain",
+			src: `package testpkg
+import (
+	"context"
+	"gorm.io/gorm"
+)
+type Svc struct { db *gorm.DB }
+//gorm:procedure
+func (s *Svc) BadDebug(ctx context.Context, id uint64) error {
+	var bal float64
+	return s.db.Debug().Table("appdb.accounts").Select("balance").Where("id = ?", id).Scan(&bal).Error
+}
+`,
+			wantErr:       true,
+			wantErrSubstr: "unsupported *gorm.DB method 'Debug'",
+		},
+		{
+			name: "reject_disk_io_in_gorm_builder_proc",
+			src: `package testpkg
+import (
+	"context"
+	"os"
+	"gorm.io/gorm"
+)
+type Svc struct { db *gorm.DB }
+//gorm:procedure
+func (s *Svc) BadIO(ctx context.Context, id uint64) error {
+	var bal float64
+	_ = s.db.Table("appdb.accounts").Select("balance").Where("id = ?", id).Scan(&bal).Error
+	_, _ = os.ReadFile("/etc/hosts")
+	return nil
+}
+`,
+			wantErr:       true,
+			wantErrSubstr: "disk/file I/O",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			procs, err := ParseSource(map[string]string{"proc.go": tt.src})
+			if err != nil {
+				t.Fatalf("ParseSource failed: %v", err)
+			}
+			if len(procs) != 1 {
+				t.Fatalf("expected 1 procedure, got %d", len(procs))
+			}
+			valErr := Validate(procs[0])
+			if (valErr != nil) != tt.wantErr {
+				t.Fatalf("Validate() error = %v, wantErr = %v", valErr, tt.wantErr)
+			}
+			if tt.wantErr && tt.wantErrSubstr != "" && !strings.Contains(valErr.Error(), tt.wantErrSubstr) {
+				t.Errorf("expected error containing %q, got: %v", tt.wantErrSubstr, valErr)
+			}
+		})
+	}
+}

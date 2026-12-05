@@ -314,65 +314,53 @@ func JSONMergePreserve(json1, json2 string) string {
 	return string(b)
 }
 
-// JSONArrayAppend polyfill
+func appendJSONAtTokens(node interface{}, tokens []pathToken, val interface{}) interface{} {
+	if len(tokens) == 0 {
+		if arr, ok := node.([]interface{}); ok {
+			return append(arr, val)
+		}
+		return []interface{}{node, val}
+	}
+	t := tokens[0]
+	rest := tokens[1:]
+	if t.isIndex {
+		arr, ok := node.([]interface{})
+		if !ok || t.index < 0 || t.index >= len(arr) {
+			return node
+		}
+		arr[t.index] = appendJSONAtTokens(arr[t.index], rest, val)
+		return arr
+	}
+	m, ok := node.(map[string]interface{})
+	if !ok {
+		return node
+	}
+	child, exists := m[t.key]
+	if !exists {
+		return node
+	}
+	m[t.key] = appendJSONAtTokens(child, rest, val)
+	return m
+}
+
+// JSONArrayAppend polyfill appends a value to the end of a JSON array at the given path
+// (matching MySQL JSON_ARRAY_APPEND semantics for both root "$" and nested paths).
 func JSONArrayAppend(jsonStr, path string, val interface{}) string {
+	trimmed := strings.TrimSpace(jsonStr)
+	if trimmed == "" || trimmed == "null" {
+		trimmed = "[]"
+	}
 	var root interface{}
-	if err := json.Unmarshal([]byte(jsonStr), &root); err != nil {
+	if err := json.Unmarshal([]byte(trimmed), &root); err != nil {
 		return jsonStr
 	}
-	if arr, ok := root.([]interface{}); ok {
-		arr = append(arr, normalizeJSONInputValue(val))
-		b, _ := json.Marshal(arr)
-		return string(b)
-	}
-	return jsonStr
-}
-
-// FromJsonString polyfill
-func FromJsonString(jsonStr, path string) string {
-	return JSONExtractString(jsonStr, path)
-}
-
-// FromJsonStringOptional polyfill
-func FromJsonStringOptional(jsonStr, path string) *string {
-	val := extractJSONPath(jsonStr, path)
-	if val == nil {
-		return nil
-	}
-	res := JSONExtractString(jsonStr, path)
-	return &res
-}
-
-// FromJsonArray polyfill
-func FromJsonArray(jsonStr, path string) string {
-	val := extractJSONPath(jsonStr, path)
-	if val == nil {
-		return "[]"
-	}
-	b, err := json.Marshal(val)
+	tokens := parseJSONPath(path)
+	root = appendJSONAtTokens(root, tokens, normalizeJSONInputValue(val))
+	b, err := json.Marshal(root)
 	if err != nil {
-		return "[]"
+		return jsonStr
 	}
 	return string(b)
-}
-
-// FromJsonInt64 polyfill
-func FromJsonInt64(jsonStr, path string) int64 {
-	val := extractJSONPath(jsonStr, path)
-	if val == nil {
-		return 0
-	}
-	switch v := val.(type) {
-	case float64:
-		return int64(v)
-	case int64:
-		return v
-	case string:
-		n, _ := strconv.ParseInt(v, 10, 64)
-		return n
-	default:
-		return 0
-	}
 }
 
 // JSONOverlaps polyfill checks if two JSON documents share any common elements or key-values.
@@ -414,34 +402,31 @@ func JSONOverlaps(json1, json2 string) bool {
 	return reflect.DeepEqual(val1, val2)
 }
 
-// CasinogameCalcJackpotContribution polyfill
-func CasinogameCalcJackpotContribution(fee float64, amount float64) float64 {
-	return (fee * amount) / 100.0
-}
-
-// CasinogameFeeCurrent polyfill
-func CasinogameFeeCurrent(cgId int64) float64 {
-	return 0
-}
-
-// GlobHasBits polyfill checks if mask bits are set in flags.
-func GlobHasBits(flags uint64, mask uint64) bool {
-	return (flags & mask) == mask
-}
-
-// FromJsonDecimalOptionalNullable polyfill
-func FromJsonDecimalOptionalNullable(jsonStr, path string) (bool, *float64) {
-	val := extractJSONPath(jsonStr, path)
-	if val == nil {
-		return false, nil
-	}
-	f := JSONExtractFloat64(jsonStr, path)
-	return true, &f
-}
-
 // LastInsertID polyfill returns the auto-generated ID from the last INSERT statement.
 func LastInsertID(db *gorm.DB) int64 {
-	return 0
+	if db == nil {
+		return 0
+	}
+	dialect := ""
+	if db.Dialector != nil {
+		dialect = db.Dialector.Name()
+	}
+	var query string
+	switch dialect {
+	case "mysql":
+		query = "SELECT LAST_INSERT_ID()"
+	case "postgres":
+		query = "SELECT LASTVAL()"
+	case "sqlite":
+		query = "SELECT last_insert_rowid()"
+	default:
+		return 0
+	}
+	var id int64
+	if err := db.Raw(query).Scan(&id).Error; err != nil {
+		return 0
+	}
+	return id
 }
 
 // Now polyfill returns the current UTC timestamp formatted with millisecond precision in Go,
@@ -450,78 +435,77 @@ func Now() string {
 	return time.Now().UTC().Format("2006-01-02 15:04:05.000")
 }
 
-// FromJsonInt64Optional polyfill extracts an optional int64 pointer from a JSON document.
-func FromJsonInt64Optional(jsonStr, path string) *int64 {
-	val := extractJSONPath(jsonStr, path)
-	if val == nil {
-		return nil
-	}
-	v := FromJsonInt64(jsonStr, path)
-	return &v
-}
-
-// FromJsonObject polyfill extracts a JSON object string from a JSON document.
-func FromJsonObject(jsonStr, path string) string {
-	val := extractJSONPath(jsonStr, path)
-	if val == nil {
-		return "{}"
-	}
-	b, err := json.Marshal(val)
-	if err != nil {
-		return "{}"
-	}
-	return string(b)
-}
-
-// FromJsonUint64 polyfill extracts a uint64 value from a JSON document.
-func FromJsonUint64(jsonStr, path string) uint64 {
-	val := extractJSONPath(jsonStr, path)
-	if val == nil {
-		return 0
-	}
-	switch v := val.(type) {
-	case float64:
-		if v < 0 {
-			return 0
+func countSQLPlaceholders(query string) int {
+	count := 0
+	for i := 0; i < len(query); {
+		ch := query[i]
+		if ch == '\'' || ch == '"' || ch == '`' {
+			quote := ch
+			i++
+			for i < len(query) {
+				if query[i] == '\\' && quote != '`' && i+1 < len(query) {
+					i += 2
+					continue
+				}
+				if query[i] == quote {
+					if i+1 < len(query) && query[i+1] == quote {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
 		}
-		return uint64(v)
-	case uint64:
-		return v
-	case int64:
-		if v < 0 {
-			return 0
+		if ch == '?' {
+			count++
 		}
-		return uint64(v)
-	case string:
-		n, _ := strconv.ParseUint(v, 10, 64)
-		return n
-	default:
-		return 0
+		i++
 	}
-}
-
-// FromJsonUint64Optional polyfill extracts an optional uint64 pointer from a JSON document.
-func FromJsonUint64Optional(jsonStr, path string) *uint64 {
-	val := extractJSONPath(jsonStr, path)
-	if val == nil {
-		return nil
-	}
-	v := FromJsonUint64(jsonStr, path)
-	return &v
+	return count
 }
 
 // SelectInto polyfill executes a query and scans results into destination pointers when running in Go.
+// When 0 rows are returned, it returns nil and leaves destination variables unchanged (matching
+// MySQL CONTINUE HANDLER FOR NOT FOUND and PostgreSQL IF NOT FOUND preservation semantics).
 func SelectInto(db *gorm.DB, query string, args ...interface{}) error {
 	if db == nil {
 		return errors.New("gormproc: db cannot be nil")
 	}
-	numQs := strings.Count(query, "?")
+	numQs := countSQLPlaceholders(query)
 	if len(args) < numQs {
 		return fmt.Errorf("gormproc: expected at least %d input args for query, got %d", numQs, len(args))
 	}
 	inArgs := args[:numQs]
 	outPtrs := args[numQs:]
-	return db.Raw(query, inArgs...).Row().Scan(outPtrs...)
+
+	scanners := make([]interface{}, len(outPtrs))
+	for i, ptr := range outPtrs {
+		rv := reflect.ValueOf(ptr)
+		if !rv.IsValid() || rv.Kind() != reflect.Ptr || rv.IsNil() {
+			return fmt.Errorf("gormproc: SelectInto target %d must be a non-nil pointer", i)
+		}
+		scanners[i] = &flexFieldScanner{val: rv.Elem()}
+	}
+
+	rows, err := db.Raw(query, inArgs...).Rows()
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	if !rows.Next() {
+		return rows.Err()
+	}
+	if len(scanners) == 0 {
+		return rows.Err()
+	}
+	if err := rows.Scan(scanners...); err != nil {
+		return err
+	}
+	return rows.Err()
 }
 
 // SignalError returns an error with a numeric SQL errno and message in Go,
@@ -775,6 +759,10 @@ func assignSQLValue(dst reflect.Value, src interface{}) error {
 		case int64:
 			dst.SetBool(v != 0)
 		case []byte:
+			if len(v) == 1 && (v[0] == 0 || v[0] == 1) {
+				dst.SetBool(v[0] == 1)
+				return nil
+			}
 			b, err := strconv.ParseBool(string(v))
 			if err != nil {
 				return err
@@ -1933,7 +1921,16 @@ func RowCount(db *gorm.DB) int64 {
 	if db == nil {
 		return 0
 	}
-	return db.RowsAffected
+	if db.RowsAffected > 0 {
+		return db.RowsAffected
+	}
+	if db.Dialector != nil && db.Dialector.Name() == "mysql" {
+		var cnt int64
+		if err := db.Raw("SELECT ROW_COUNT()").Scan(&cnt).Error; err == nil && cnt > 0 {
+			return cnt
+		}
+	}
+	return 0
 }
 
 // UUID is the Go polyfill for MySQL UUID() / Postgres gen_random_uuid()::text.
