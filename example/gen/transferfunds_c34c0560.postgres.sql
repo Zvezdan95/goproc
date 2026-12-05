@@ -1,10 +1,10 @@
 CREATE OR REPLACE FUNCTION
-transferfunds_c4ad3a52(p_fromID BIGINT, p_toID BIGINT, p_amount NUMERIC)
+transferfunds_c34c0560(p_fromID BIGINT, p_toID BIGINT, p_amount NUMERIC)
 RETURNS TABLE(result BOOLEAN)
 LANGUAGE plpgsql AS $$
 #variable_conflict use_column
 DECLARE
-v_success BOOLEAN;
+	v_success BOOLEAN := FALSE;
 BEGIN
 	IF p_amount <= 0 THEN
 		RAISE EXCEPTION 'invalid transfer amount';

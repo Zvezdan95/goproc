@@ -22,6 +22,11 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 
 	var bodyBuf bytes.Buffer
 	var declsBuf bytes.Buffer
+	var cursorsBuf bytes.Buffer
+	var handlersBuf bytes.Buffer
+	var cursorDoneVars []string
+	cursorQueries := make(map[string]string)
+	cursorSeq := 0
 	funcName := fmt.Sprintf("%s_%s", strings.ToLower(proc.Name), hash)
 
 	analysis, _ := AnalyzeCallGraph(proc)
@@ -175,6 +180,21 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 			return "(" + extractArg(e.X) + ")"
 		case *ast.SelectorExpr:
 			if xId, ok := e.X.(*ast.Ident); ok {
+				if varCtx.GormResultVars[xId.Name] {
+					if e.Sel.Name == "RowsAffected" {
+						flat := xId.Name + "_RowsAffected"
+						if !declaredVars[flat] {
+							declaredVars[flat] = true
+							localVarMap[flat] = true
+							varSQLTypes[flat] = "BIGINT"
+							declsBuf.WriteString(fmt.Sprintf("DECLARE v_%s BIGINT DEFAULT 0;\n", flat))
+						}
+						return "v_" + flat
+					}
+					if e.Sel.Name == "Error" {
+						return "NULL"
+					}
+				}
 				if ls, ok := varCtx.LocalStructs[xId.Name]; ok {
 					if fi, ok := ls.FieldByGo[e.Sel.Name]; ok {
 						declareStructField(xId.Name, fi)
@@ -183,6 +203,19 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 				}
 				if varCtx.ReturnVarNames[xId.Name] {
 					return "v_" + e.Sel.Name
+				}
+			}
+			// Handle nested struct field selector (e.g. u.Company.Name -> v_u_Company_Name)
+			if innerSel, ok := e.X.(*ast.SelectorExpr); ok {
+				if rootId, ok := innerSel.X.(*ast.Ident); ok {
+					if ls, ok := varCtx.LocalStructs[rootId.Name]; ok {
+						if assoc, ok := ls.Associations[innerSel.Sel.Name]; ok && assoc.TargetStruct != nil {
+							if fi, ok := assoc.TargetStruct.FieldByGo[e.Sel.Name]; ok {
+								declareStructField(rootId.Name+"_"+innerSel.Sel.Name, fi)
+							}
+						}
+						return "v_" + rootId.Name + "_" + innerSel.Sel.Name + "_" + e.Sel.Name
+					}
 				}
 			}
 			return "v_" + e.Sel.Name
@@ -202,7 +235,19 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 				}
 			}
 
-			// 2. fmt.Sprintf formatting
+			// 2. fmt.Sprintf formatting & errors.Is(<result>.Error / err, gorm.ErrRecordNotFound | sql.ErrNoRows)
+			if targetName, isBareErr, ok := isErrorsIsNotFoundCall(e); ok {
+				if isBareErr || varCtx.GormResultVars[targetName] {
+					flat := targetName + "_RowsAffected"
+					if !declaredVars[flat] {
+						declaredVars[flat] = true
+						localVarMap[flat] = true
+						varSQLTypes[flat] = "BIGINT"
+						declsBuf.WriteString(fmt.Sprintf("DECLARE v_%s BIGINT DEFAULT 0;\n", flat))
+					}
+					return fmt.Sprintf("v_%s = 0", flat)
+				}
+			}
 			if sel, ok := e.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Sprintf" {
 				if len(e.Args) >= 1 {
 					if lit, ok := e.Args[0].(*ast.BasicLit); ok {
@@ -471,8 +516,9 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 	returnFieldTypes := extractReturnStructFieldTypes(proc, "mysql")
 	topLevelInitedVars := make(map[string]bool)
 	declareVar := func(name string, typeNode ast.Expr, valExpr ast.Expr) {
-		if declaredVars[name] || name == "res" || name == "err" || name == "_" || name == "tx" || isGormDBTypeExpr(typeNode) ||
-			varCtx.LocalStructs[name] != nil || varCtx.SliceVars[name] || (varCtx.ReturnVarNames[name] && varCtx.ReturnStruct != nil) {
+		if declaredVars[name] || name == "res" || name == "err" || name == "_" || name == "tx" || name == "ctx" ||
+			isGormDBTypeExpr(typeNode) || isContextTypeExpr(typeNode) || isContextCallExpr(valExpr) || isSQLRowsTypeExpr(typeNode) ||
+			varCtx.isNonScalarVar(name) {
 			return
 		}
 		declaredVars[name] = true
@@ -523,28 +569,57 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 		emittedResSelect = true
 	}
 	hasSelectInto := false
-	emitQuery := func(expr ast.Expr) bool {
-		pq := parseGormQueryChain(proc, expr, "mysql", varCtx, extractArg, declareStructField)
-		if pq == nil {
+	emitQueryWithOpts := func(expr ast.Expr, lhsDestName string, resultVarName string) bool {
+		pqs := parseGormQueryChains(proc, expr, lhsDestName, "mysql", varCtx, extractArg, declareStructField)
+		if len(pqs) == 0 {
 			return false
 		}
-		switch pq.Kind {
-		case gormQuerySelectInto:
-			emitMySQLSelectIntoQuery(&bodyBuf, pq.SQL, pq.IntoVars, pq.IsMultiline)
-			hasSelectInto = true
-			return true
-		case gormQuerySelectResult:
-			if len(resFields) > 0 && !emittedResSelect {
-				emitResFieldsSelect()
+		var lastPQ *gormParsedQuery
+		for _, pq := range pqs {
+			lastPQ = pq
+			switch pq.Kind {
+			case gormQueryCursor:
+				if lhsDestName != "" {
+					cursorQueries[lhsDestName] = pq.SQL
+				}
+			case gormQuerySelectInto:
+				emitMySQLSelectIntoQuery(&bodyBuf, pq.SQL, pq.IntoVars, pq.IsMultiline)
+				hasSelectInto = true
+			case gormQuerySelectResult:
+				if len(resFields) > 0 && !emittedResSelect {
+					emitResFieldsSelect()
+				}
+				if varCtx.ReturnStruct != nil || pq.DestName == "" || varCtx.ReturnVarNames[pq.DestName] {
+					hasEmittedSelect = true
+				}
+				bodyBuf.WriteString(pq.SQL + ";\n")
+			case gormQueryExec:
+				bodyBuf.WriteString(pq.SQL + ";\n")
 			}
-			hasEmittedSelect = true
-			bodyBuf.WriteString(pq.SQL + ";\n")
-			return true
-		case gormQueryExec:
-			bodyBuf.WriteString(pq.SQL + ";\n")
-			return true
 		}
-		return false
+		raFlat := ""
+		if resultVarName != "" && varCtx.GormResultNeedsRowsAffected[resultVarName] && lastPQ != nil {
+			raFlat = resultVarName + "_RowsAffected"
+		} else if resultVarName == "" && varCtx.NeedsLastQueryRowsAffected && lastPQ != nil && lastPQ.Kind != gormQueryCursor {
+			raFlat = "err_RowsAffected"
+		}
+		if raFlat != "" {
+			if !declaredVars[raFlat] {
+				declaredVars[raFlat] = true
+				localVarMap[raFlat] = true
+				varSQLTypes[raFlat] = "BIGINT"
+				declsBuf.WriteString(fmt.Sprintf("DECLARE v_%s BIGINT DEFAULT 0;\n", raFlat))
+			}
+			if lastPQ.IsSelect {
+				bodyBuf.WriteString(fmt.Sprintf("SET v_%s = FOUND_ROWS();\n", raFlat))
+			} else {
+				bodyBuf.WriteString(fmt.Sprintf("SET v_%s = ROW_COUNT();\n", raFlat))
+			}
+		}
+		return true
+	}
+	emitQuery := func(expr ast.Expr) bool {
+		return emitQueryWithOpts(expr, "", "")
 	}
 
 	emitSelectInto := func(call *ast.CallExpr) bool {
@@ -734,6 +809,9 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 			}
 			target := extractArg(s.X)
 			bodyBuf.WriteString(fmt.Sprintf("SET %s = %s %s 1;\n", target, target, op))
+		case *ast.DeferStmt:
+			// defer rows.Close() is handled automatically at the end of the cursor loop
+			return
 		case *ast.DeclStmt:
 			if gen, ok := s.Decl.(*ast.GenDecl); ok {
 				for _, spec := range gen.Specs {
@@ -745,6 +823,21 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 							} else if len(vSpec.Values) > 0 {
 								val = vSpec.Values[0]
 							}
+							if name.Name == "ctx" || isContextTypeExpr(vSpec.Type) || isContextCallExpr(val) {
+								continue
+							}
+							if val != nil && isNonTerminalGormBuilderExpr(val) {
+								varCtx.SubqueryVars[name.Name] = val
+								continue
+							}
+							if val != nil && isGormDBResultCallExpr(val) {
+								emitQueryWithOpts(val, "", name.Name)
+								continue
+							}
+							if val != nil && isGormRowsCallExpr(val) {
+								emitQueryWithOpts(val, name.Name, "")
+								continue
+							}
 							declareVar(name.Name, vSpec.Type, val)
 							if ls := varCtx.LocalStructs[name.Name]; ls != nil {
 								if val != nil {
@@ -753,13 +846,29 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 										litExpr = u.X
 									}
 									if comp, ok := litExpr.(*ast.CompositeLit); ok {
+										recordStructPKInitFromCompLit(varCtx, name.Name, ls, comp, extractArg)
 										for _, elt := range comp.Elts {
 											if kv, ok := elt.(*ast.KeyValueExpr); ok {
 												if keyId, ok := kv.Key.(*ast.Ident); ok {
 													if fi, ok := ls.FieldByGo[keyId.Name]; ok {
 														declareStructField(name.Name, fi)
+														bodyBuf.WriteString(fmt.Sprintf("SET v_%s_%s = %s;\n", name.Name, keyId.Name, extractArg(kv.Value)))
+													} else if assoc, ok := ls.Associations[keyId.Name]; ok && assoc.TargetStruct != nil {
+														if subComp, ok := isStructLitExpr(kv.Value); ok {
+															for _, sElt := range subComp.Elts {
+																if skv, ok := sElt.(*ast.KeyValueExpr); ok {
+																	if skId, ok := skv.Key.(*ast.Ident); ok {
+																		if sfi, ok := assoc.TargetStruct.FieldByGo[skId.Name]; ok {
+																			declareStructField(name.Name+"_"+keyId.Name, sfi)
+																			bodyBuf.WriteString(fmt.Sprintf("SET v_%s_%s_%s = %s;\n", name.Name, keyId.Name, skId.Name, extractArg(skv.Value)))
+																		}
+																	}
+																}
+															}
+														}
+													} else {
+														bodyBuf.WriteString(fmt.Sprintf("SET v_%s_%s = %s;\n", name.Name, keyId.Name, extractArg(kv.Value)))
 													}
-													bodyBuf.WriteString(fmt.Sprintf("SET v_%s_%s = %s;\n", name.Name, keyId.Name, extractArg(kv.Value)))
 												}
 											}
 										}
@@ -767,7 +876,7 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 								}
 								continue
 							}
-							if varCtx.SliceVars[name.Name] || (varCtx.ReturnVarNames[name.Name] && varCtx.ReturnStruct != nil) {
+							if varCtx.isNonScalarVar(name.Name) {
 								continue
 							}
 							if name.Name != "_" && name.Name != "res" && name.Name != "err" && name.Name != "tx" && !isGormDBTypeExpr(vSpec.Type) && val != nil {
@@ -782,6 +891,37 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 		case *ast.AssignStmt:
 			if len(s.Rhs) == 1 && emitTxClosure(s.Rhs[0]) {
 				return
+			}
+			if len(s.Lhs) > 0 && len(s.Rhs) == 1 {
+				if id, ok := s.Lhs[0].(*ast.Ident); ok {
+					if id.Name == "ctx" && isContextCallExpr(s.Rhs[0]) {
+						return
+					}
+					if _, isMap := isMapLitExpr(s.Rhs[0]); isMap && varCtx.MapDestVars[id.Name] {
+						return
+					}
+					if comp, isSlice := isSliceLitExpr(s.Rhs[0], nil); isSlice {
+						varCtx.LocalSliceLits[id.Name] = comp
+						return
+					}
+					if isNonTerminalGormBuilderExpr(s.Rhs[0]) {
+						varCtx.SubqueryVars[id.Name] = s.Rhs[0]
+						return
+					}
+					if isGormRowsCallExpr(s.Rhs[0]) {
+						emitQueryWithOpts(s.Rhs[0], id.Name, "")
+						return
+					}
+					if isGormDBResultCallExpr(s.Rhs[0]) {
+						emitQueryWithOpts(s.Rhs[0], "", id.Name)
+						return
+					}
+					if _, isGen, okChain := collectGormChainSteps(s.Rhs[0]); okChain && isGen {
+						if emitQueryWithOpts(s.Rhs[0], id.Name, "") {
+							return
+						}
+					}
+				}
 			}
 			if len(s.Lhs) > 0 {
 				if id, ok := s.Lhs[0].(*ast.Ident); ok && (id.Name == "_" || id.Name == "err") {
@@ -837,13 +977,29 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 							rhsExpr = u.X
 						}
 						if comp, ok := rhsExpr.(*ast.CompositeLit); ok {
+							recordStructPKInitFromCompLit(varCtx, id.Name, ls, comp, extractArg)
 							for _, elt := range comp.Elts {
 								if kv, ok := elt.(*ast.KeyValueExpr); ok {
 									if keyId, ok := kv.Key.(*ast.Ident); ok {
 										if fi, ok := ls.FieldByGo[keyId.Name]; ok {
 											declareStructField(id.Name, fi)
+											bodyBuf.WriteString(fmt.Sprintf("SET v_%s_%s = %s;\n", id.Name, keyId.Name, extractArg(kv.Value)))
+										} else if assoc, ok := ls.Associations[keyId.Name]; ok && assoc.TargetStruct != nil {
+											if subComp, ok := isStructLitExpr(kv.Value); ok {
+												for _, sElt := range subComp.Elts {
+													if skv, ok := sElt.(*ast.KeyValueExpr); ok {
+														if skId, ok := skv.Key.(*ast.Ident); ok {
+															if sfi, ok := assoc.TargetStruct.FieldByGo[skId.Name]; ok {
+																declareStructField(id.Name+"_"+keyId.Name, sfi)
+																bodyBuf.WriteString(fmt.Sprintf("SET v_%s_%s_%s = %s;\n", id.Name, keyId.Name, skId.Name, extractArg(skv.Value)))
+															}
+														}
+													}
+												}
+											}
+										} else {
+											bodyBuf.WriteString(fmt.Sprintf("SET v_%s_%s = %s;\n", id.Name, keyId.Name, extractArg(kv.Value)))
 										}
-										bodyBuf.WriteString(fmt.Sprintf("SET v_%s_%s = %s;\n", id.Name, keyId.Name, extractArg(kv.Value)))
 									}
 								}
 							}
@@ -885,6 +1041,13 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 						if ls := varCtx.LocalStructs[xId.Name]; ls != nil {
 							if fi, ok := ls.FieldByGo[fieldName]; ok {
 								declareStructField(xId.Name, fi)
+							}
+							if _, pkGo := primaryKeyColumn(ls, false); pkGo == fieldName && len(s.Rhs) > 0 {
+								if isZeroLitExpr(s.Rhs[0]) {
+									delete(varCtx.StructPKInit, xId.Name)
+								} else {
+									varCtx.StructPKInit[xId.Name] = extractArg(s.Rhs[0])
+								}
 							}
 							lhs = "v_" + xId.Name + "_" + fieldName
 						} else {
@@ -946,6 +1109,55 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 				}
 			}
 		case *ast.ForStmt:
+			// Check for SQL cursor loop: `for rows.Next() { rows.Scan(...); ... }`
+			if rowsVar := extractRowsNextVar(s.Cond); rowsVar != "" {
+				if cursorSQL, ok := cursorQueries[rowsVar]; ok && s.Body != nil {
+					cursorSeq++
+					curName := fmt.Sprintf("cur_%s", rowsVar)
+					doneVar := fmt.Sprintf("v_done_%s", rowsVar)
+					loopLabel := fmt.Sprintf("%s_loop", curName)
+					if cursorSeq > 1 {
+						curName = fmt.Sprintf("cur_%s_%d", rowsVar, cursorSeq)
+						doneVar = fmt.Sprintf("v_done_%s_%d", rowsVar, cursorSeq)
+						loopLabel = fmt.Sprintf("%s_loop", curName)
+					}
+					declsBuf.WriteString(fmt.Sprintf("DECLARE %s BOOLEAN DEFAULT FALSE;\n", doneVar))
+					cursorsBuf.WriteString(fmt.Sprintf("DECLARE %s CURSOR FOR %s;\n", curName, cursorSQL))
+					cursorDoneVars = append(cursorDoneVars, doneVar)
+
+					var scanVars []string
+					scanStmtIdx := -1
+					for idx, bs := range s.Body.List {
+						if vars, matched := extractRowsScanStmt(bs, rowsVar, cursorSQL, varCtx, extractArg, declareStructField); matched {
+							scanVars = vars
+							scanStmtIdx = idx
+							break
+						}
+					}
+
+					bodyBuf.WriteString(fmt.Sprintf("OPEN %s;\n", curName))
+					bodyBuf.WriteString(fmt.Sprintf("%s: LOOP\n", loopLabel))
+					bodyBuf.WriteString(fmt.Sprintf("SET %s = FALSE;\n", doneVar))
+					if len(scanVars) > 0 {
+						bodyBuf.WriteString(fmt.Sprintf("FETCH %s INTO %s;\n", curName, strings.Join(scanVars, ", ")))
+					}
+					bodyBuf.WriteString(fmt.Sprintf("IF %s THEN\nLEAVE %s;\nEND IF;\n", doneVar, loopLabel))
+					stmtDepth++
+					loopStack = append(loopStack, loopContext{label: loopLabel})
+					for idx, bs := range s.Body.List {
+						if idx == scanStmtIdx {
+							continue
+						}
+						walkStmt(bs)
+					}
+					loopStack = loopStack[:len(loopStack)-1]
+					stmtDepth--
+					bodyBuf.WriteString(fmt.Sprintf("END LOOP %s;\n", loopLabel))
+					bodyBuf.WriteString(fmt.Sprintf("CLOSE %s;\n", curName))
+					return
+				}
+			}
+
 			if initAssign, ok := s.Init.(*ast.AssignStmt); ok {
 				if id, ok := initAssign.Lhs[0].(*ast.Ident); ok {
 					loopVar := "v_" + id.Name
@@ -1183,6 +1395,9 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 					return
 				}
 				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+					if xId, ok := sel.X.(*ast.Ident); ok && varCtx.CursorVars[xId.Name] && sel.Sel.Name == "Close" {
+						return
+					}
 					if pkgId, ok := sel.X.(*ast.Ident); ok && pkgId.Name == "gormproc" {
 						if sel.Sel.Name == "SelectInto" {
 							emitSelectInto(call)
@@ -1219,11 +1434,19 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 		}
 	}
 
-	if hasTransaction || hasSelectInto {
-		declsBuf.WriteString("DECLARE CONTINUE HANDLER FOR NOT FOUND BEGIN END;\n")
+	if len(cursorDoneVars) == 1 {
+		handlersBuf.WriteString(fmt.Sprintf("DECLARE CONTINUE HANDLER FOR NOT FOUND SET %s = TRUE;\n", cursorDoneVars[0]))
+	} else if len(cursorDoneVars) > 1 {
+		var sets []string
+		for _, dv := range cursorDoneVars {
+			sets = append(sets, fmt.Sprintf("SET %s = TRUE;", dv))
+		}
+		handlersBuf.WriteString(fmt.Sprintf("DECLARE CONTINUE HANDLER FOR NOT FOUND BEGIN %s END;\n", strings.Join(sets, " ")))
+	} else if hasTransaction || hasSelectInto {
+		handlersBuf.WriteString("DECLARE CONTINUE HANDLER FOR NOT FOUND BEGIN END;\n")
 	}
 	if hasTransaction {
-		declsBuf.WriteString("DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK AND NO CHAIN; RESIGNAL; END;\n")
+		handlersBuf.WriteString("DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK AND NO CHAIN; RESIGNAL; END;\n")
 	}
 
 	// If struct fields were assigned (e.g. res.RoundID = ...) and the struct result SELECT hasn't been emitted yet,
@@ -1244,6 +1467,12 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 	finalBuf.WriteString(fmt.Sprintf("CREATE PROCEDURE %s(%s)\n%s\n", funcName, strings.Join(params, ", "), beginHeader))
 	if declsBuf.Len() > 0 {
 		finalBuf.WriteString(declsBuf.String())
+	}
+	if cursorsBuf.Len() > 0 {
+		finalBuf.WriteString(cursorsBuf.String())
+	}
+	if handlersBuf.Len() > 0 {
+		finalBuf.WriteString(handlersBuf.String())
 	}
 	finalBuf.WriteString(bodyBuf.String())
 	finalBuf.WriteString(endFooter)
@@ -1282,7 +1511,7 @@ func formatSQL(sql string) string {
 		content := strings.TrimRight(line, " \t\r")
 		formatted = append(formatted, strings.Repeat("\t", currentIndent)+content)
 
-		if strings.HasPrefix(trimmed, "BEGIN") || strings.HasPrefix(trimmed, "proc: BEGIN") || strings.HasPrefix(trimmed, "IF ") || strings.HasPrefix(trimmed, "WHILE ") || (strings.Contains(trimmed, ": WHILE ") && strings.HasSuffix(trimmed, " DO")) || strings.HasPrefix(trimmed, "CASE ") || trimmed == "ELSE" || isWhenThen || strings.HasPrefix(trimmed, "ELSEIF ") {
+		if strings.HasPrefix(trimmed, "BEGIN") || strings.HasPrefix(trimmed, "proc: BEGIN") || strings.HasPrefix(trimmed, "IF ") || strings.HasPrefix(trimmed, "WHILE ") || (strings.Contains(trimmed, ": WHILE ") && strings.HasSuffix(trimmed, " DO")) || strings.HasSuffix(trimmed, " LOOP") || trimmed == "LOOP" || strings.HasPrefix(trimmed, "CASE ") || trimmed == "ELSE" || isWhenThen || strings.HasPrefix(trimmed, "ELSEIF ") {
 			indent = currentIndent + 1
 		}
 		if isBlockEnd {

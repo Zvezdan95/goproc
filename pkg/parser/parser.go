@@ -48,6 +48,8 @@ type Procedure struct {
 	ExternalCallReturnAST map[*ast.CallExpr]ast.Expr
 	InlinedVarTypes       map[string]types.Type
 	ModelTableNames       map[*ast.CallExpr]string
+	ModelTypes            map[*ast.CallExpr]types.Type
+	GenericCallTypes      map[*ast.CallExpr]types.Type
 }
 
 // EffectiveFunc returns the recursively inlined FuncDecl if available, or the raw FuncDecl.
@@ -87,6 +89,26 @@ func (p *Procedure) ResolveModelTableName(call *ast.CallExpr) string {
 		}
 	}
 	return ""
+}
+
+// ResolveModelType returns the resolved Go types.Type for a tx.Model(...) call, or nil.
+func (p *Procedure) ResolveModelType(call *ast.CallExpr) types.Type {
+	if p != nil && p.ModelTypes != nil {
+		if t, ok := p.ModelTypes[call]; ok {
+			return t
+		}
+	}
+	return nil
+}
+
+// ResolveGenericCallType returns the resolved Go type argument T for a gorm.G[T](db) call, or nil.
+func (p *Procedure) ResolveGenericCallType(call *ast.CallExpr) types.Type {
+	if p != nil && p.GenericCallTypes != nil {
+		if t, ok := p.GenericCallTypes[call]; ok {
+			return t
+		}
+	}
+	return nil
 }
 
 func isUserIndexablePkg(pkgPath string, rootPaths map[string]bool) bool {
@@ -239,6 +261,8 @@ func ParseDir(dir string) ([]*Procedure, error) {
 						ExternalCallReturnAST: make(map[*ast.CallExpr]ast.Expr),
 						InlinedVarTypes:       make(map[string]types.Type),
 						ModelTableNames:       make(map[*ast.CallExpr]string),
+						ModelTypes:            make(map[*ast.CallExpr]types.Type),
+						GenericCallTypes:      make(map[*ast.CallExpr]types.Type),
 					})
 				}
 			}
@@ -401,6 +425,8 @@ func ParseSource(files map[string]string) ([]*Procedure, error) {
 					ExternalCallReturnAST: make(map[*ast.CallExpr]ast.Expr),
 					InlinedVarTypes:       make(map[string]types.Type),
 					ModelTableNames:       make(map[*ast.CallExpr]string),
+					ModelTypes:            make(map[*ast.CallExpr]types.Type),
+					GenericCallTypes:      make(map[*ast.CallExpr]types.Type),
 				})
 			}
 		}

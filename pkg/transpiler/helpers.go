@@ -98,6 +98,21 @@ func resolveSQLParamType(fieldType ast.Expr, dialect string) string {
 				return "NUMERIC"
 			}
 			return "DECIMAL(65,18)"
+		case "Time", "DeletedAt", "NullTime":
+			if isPg {
+				return "TIMESTAMP"
+			}
+			return "DATETIME"
+		case "NullString":
+			return "TEXT"
+		case "NullInt64", "NullInt32":
+			return "BIGINT"
+		case "NullInt16":
+			return "SMALLINT"
+		case "NullFloat64":
+			return defaultFloat
+		case "NullBool":
+			return "BOOLEAN"
 		}
 	}
 
@@ -144,6 +159,24 @@ func resolveSQLVarType(typeNode ast.Expr, valExpr ast.Expr, varName string, dial
 				return "NUMERIC"
 			}
 			return "DECIMAL(65,18)"
+		case "Time", "DeletedAt", "NullTime":
+			if isPg {
+				return "TIMESTAMP"
+			}
+			return "DATETIME"
+		case "NullString":
+			return "TEXT"
+		case "NullInt64", "NullInt32":
+			return "BIGINT"
+		case "NullInt16":
+			return "SMALLINT"
+		case "NullFloat64":
+			if isPg {
+				return "NUMERIC"
+			}
+			return "DOUBLE"
+		case "NullBool":
+			return "BOOLEAN"
 		}
 	}
 
@@ -230,6 +263,29 @@ func goTypeToPostgresSQL(t types.Type) string {
 	if ptr, ok := t.(*types.Pointer); ok {
 		t = ptr.Elem()
 	}
+	if named, ok := t.(*types.Named); ok && named != nil && named.Obj() != nil && named.Obj().Pkg() != nil {
+		pkgPath := named.Obj().Pkg().Path()
+		name := named.Obj().Name()
+		if (pkgPath == "time" && name == "Time") ||
+			(pkgPath == "gorm.io/gorm" && name == "DeletedAt") ||
+			(pkgPath == "database/sql" && name == "NullTime") {
+			return "TIMESTAMP"
+		}
+		if pkgPath == "database/sql" {
+			switch name {
+			case "NullString":
+				return "TEXT"
+			case "NullInt64", "NullInt32":
+				return "BIGINT"
+			case "NullInt16":
+				return "SMALLINT"
+			case "NullFloat64":
+				return "NUMERIC"
+			case "NullBool":
+				return "BOOLEAN"
+			}
+		}
+	}
 	if basic, ok := t.Underlying().(*types.Basic); ok {
 		switch basic.Kind() {
 		case types.Bool:
@@ -271,6 +327,29 @@ func goTypeToMySQLSQL(t types.Type, fieldName string) string {
 	if ptr, ok := t.(*types.Pointer); ok {
 		t = ptr.Elem()
 	}
+	if named, ok := t.(*types.Named); ok && named != nil && named.Obj() != nil && named.Obj().Pkg() != nil {
+		pkgPath := named.Obj().Pkg().Path()
+		name := named.Obj().Name()
+		if (pkgPath == "time" && name == "Time") ||
+			(pkgPath == "gorm.io/gorm" && name == "DeletedAt") ||
+			(pkgPath == "database/sql" && name == "NullTime") {
+			return "DATETIME"
+		}
+		if pkgPath == "database/sql" {
+			switch name {
+			case "NullString":
+				return "TEXT"
+			case "NullInt64", "NullInt32":
+				return "BIGINT"
+			case "NullInt16":
+				return "SMALLINT"
+			case "NullFloat64":
+				return "DOUBLE"
+			case "NullBool":
+				return "BOOLEAN"
+			}
+		}
+	}
 	if basic, ok := t.Underlying().(*types.Basic); ok {
 		switch basic.Kind() {
 		case types.Bool:
@@ -308,29 +387,51 @@ func extractPostgresReturnColumns(proc *parser.Procedure, resFields []string, re
 			unwrapped := unwrapReturnElementType(rt)
 			if st, ok := unwrapped.Underlying().(*types.Struct); ok {
 				var cols []returnColSpec
-				for fIdx := 0; fIdx < st.NumFields(); fIdx++ {
-					f := st.Field(fIdx)
-					colName := f.Name()
-					tag := reflect.StructTag(st.Tag(fIdx)).Get("gorm")
-					for _, part := range strings.Split(tag, ";") {
-						if strings.HasPrefix(part, "column:") {
-							colName = strings.TrimPrefix(part, "column:")
+				fieldTypeByName := make(map[string]string)
+				var collectCols func(s *types.Struct)
+				collectCols = func(s *types.Struct) {
+					for fIdx := 0; fIdx < s.NumFields(); fIdx++ {
+						f := s.Field(fIdx)
+						if !f.Exported() {
+							continue
 						}
+						tag := reflect.StructTag(s.Tag(fIdx)).Get("gorm")
+						if strings.TrimSpace(tag) == "-" {
+							continue
+						}
+						if f.Embedded() {
+							ft := f.Type()
+							if ptr, ok := ft.(*types.Pointer); ok {
+								ft = ptr.Elem()
+							}
+							if embSt, ok := ft.Underlying().(*types.Struct); ok && !isExcludedNonModelStruct(ft) {
+								collectCols(embSt)
+								continue
+							}
+						}
+						// Skip non-scalar association struct / slice-of-struct fields
+						if isAssociationFieldType(f.Type()) {
+							continue
+						}
+						colName := f.Name()
+						for _, part := range strings.Split(tag, ";") {
+							p := strings.TrimSpace(part)
+							if strings.HasPrefix(strings.ToLower(p), "column:") {
+								colName = strings.TrimSpace(p[len("column:"):])
+							}
+						}
+						pgTyp := goTypeToPostgresSQL(f.Type())
+						fieldTypeByName[f.Name()] = pgTyp
+						cols = append(cols, returnColSpec{
+							name:    colName,
+							sqlType: pgTyp,
+						})
 					}
-					// If resFields used field names (e.g. RoundID), use matching order if resFields populated
-					cols = append(cols, returnColSpec{
-						name:    colName,
-						sqlType: goTypeToPostgresSQL(f.Type()),
-					})
 				}
+				collectCols(st)
 				if len(resFields) > 0 && len(resFields) == len(cols) {
 					// Match exact projected alias names from SELECT v_X AS X
 					var aligned []returnColSpec
-					fieldTypeByName := make(map[string]string)
-					for fIdx := 0; fIdx < st.NumFields(); fIdx++ {
-						f := st.Field(fIdx)
-						fieldTypeByName[f.Name()] = goTypeToPostgresSQL(f.Type())
-					}
 					for _, rf := range resFields {
 						stType := fieldTypeByName[rf]
 						if stType == "" {
@@ -1143,6 +1244,21 @@ func formatToConcat(format string, args []string, dialect ...string) string {
 	return "CONCAT(" + strings.Join(parts, ", ") + ")"
 }
 
+func isErrExprRef(expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	if id, ok := expr.(*ast.Ident); ok && id.Name == "err" {
+		return true
+	}
+	if sel, ok := expr.(*ast.SelectorExpr); ok && sel.Sel.Name == "Error" {
+		if _, ok := sel.X.(*ast.Ident); ok {
+			return true
+		}
+	}
+	return false
+}
+
 func isSingleErrGuard(expr ast.Expr) bool {
 	for {
 		if p, ok := expr.(*ast.ParenExpr); ok {
@@ -1152,10 +1268,7 @@ func isSingleErrGuard(expr ast.Expr) bool {
 		break
 	}
 	if bin, ok := expr.(*ast.BinaryExpr); ok && bin.Op == token.NEQ {
-		if id, ok := bin.X.(*ast.Ident); ok && id.Name == "err" {
-			return true
-		}
-		if id, ok := bin.Y.(*ast.Ident); ok && id.Name == "err" {
+		if isErrExprRef(bin.X) || isErrExprRef(bin.Y) {
 			return true
 		}
 	}
@@ -1171,7 +1284,7 @@ func isSingleErrGuard(expr ast.Expr) bool {
 		if call, ok := inner.(*ast.CallExpr); ok && len(call.Args) >= 1 {
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Is" {
 				if pkgId, ok := sel.X.(*ast.Ident); ok && pkgId.Name == "errors" {
-					if arg0, ok := call.Args[0].(*ast.Ident); ok && arg0.Name == "err" {
+					if isErrExprRef(call.Args[0]) {
 						return true
 					}
 				}
@@ -1200,12 +1313,12 @@ func isErrCheck(expr ast.Expr) bool {
 
 func isErrNilCheck(expr ast.Expr) bool {
 	if bin, ok := expr.(*ast.BinaryExpr); ok && bin.Op == token.EQL {
-		if id, ok := bin.X.(*ast.Ident); ok && id.Name == "err" {
+		if isErrExprRef(bin.X) {
 			if idY, ok := bin.Y.(*ast.Ident); ok && idY.Name == "nil" {
 				return true
 			}
 		}
-		if id, ok := bin.Y.(*ast.Ident); ok && id.Name == "err" {
+		if isErrExprRef(bin.Y) {
 			if idX, ok := bin.X.(*ast.Ident); ok && idX.Name == "nil" {
 				return true
 			}
@@ -1250,11 +1363,11 @@ func isBoilerplateErrorReturn(stmt ast.Stmt) bool {
 	}
 	if ret, ok := stmt.(*ast.ReturnStmt); ok {
 		if len(ret.Results) == 1 {
-			if id, ok := ret.Results[0].(*ast.Ident); ok && id.Name == "err" {
+			if isErrExprRef(ret.Results[0]) {
 				return true
 			}
 		} else if len(ret.Results) == 2 {
-			if id, ok := ret.Results[1].(*ast.Ident); ok && id.Name == "err" {
+			if isErrExprRef(ret.Results[1]) {
 				return true
 			}
 		}
@@ -1671,6 +1784,48 @@ func isGormDBTypeExpr(typeNode ast.Expr) bool {
 	}
 	if sel, ok := typeNode.(*ast.SelectorExpr); ok {
 		if pkgId, ok := sel.X.(*ast.Ident); ok && pkgId.Name == "gorm" && sel.Sel.Name == "DB" {
+			return true
+		}
+	}
+	return false
+}
+
+func isContextTypeExpr(typeNode ast.Expr) bool {
+	if typeNode == nil {
+		return false
+	}
+	if sel, ok := typeNode.(*ast.SelectorExpr); ok {
+		if pkgId, ok := sel.X.(*ast.Ident); ok && pkgId.Name == "context" && sel.Sel.Name == "Context" {
+			return true
+		}
+	}
+	return false
+}
+
+func isContextCallExpr(expr ast.Expr) bool {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	if pkgId, ok := sel.X.(*ast.Ident); ok && pkgId.Name == "context" && (sel.Sel.Name == "Background" || sel.Sel.Name == "TODO") {
+		return true
+	}
+	return false
+}
+
+func isSQLRowsTypeExpr(typeNode ast.Expr) bool {
+	if typeNode == nil {
+		return false
+	}
+	if star, ok := typeNode.(*ast.StarExpr); ok {
+		typeNode = star.X
+	}
+	if sel, ok := typeNode.(*ast.SelectorExpr); ok {
+		if pkgId, ok := sel.X.(*ast.Ident); ok && pkgId.Name == "sql" && (sel.Sel.Name == "Rows" || sel.Sel.Name == "Row") {
 			return true
 		}
 	}

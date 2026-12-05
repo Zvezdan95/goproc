@@ -40,7 +40,9 @@ func Validate(proc *Procedure) error {
 				}
 			}
 		case *ast.DeferStmt:
-			errs = append(errs, fmt.Errorf("defer statements are not supported in gormproc"))
+			if !isAllowedRowsCloseDefer(proc, node) {
+				errs = append(errs, fmt.Errorf("defer statements are not supported in gormproc"))
+			}
 		case *ast.SelectStmt:
 			errs = append(errs, fmt.Errorf("select statements are not supported in gormproc"))
 		}
@@ -61,4 +63,38 @@ func Validate(proc *Procedure) error {
 	}
 
 	return nil
+}
+
+func isAllowedRowsCloseDefer(proc *Procedure, ds *ast.DeferStmt) bool {
+	if ds == nil || ds.Call == nil || len(ds.Call.Args) != 0 {
+		return false
+	}
+	sel, ok := ds.Call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Close" {
+		return false
+	}
+	if proc != nil && proc.Info != nil {
+		if tv, ok := proc.Info.Types[sel.X]; ok && tv.Type != nil {
+			return isSQLRowsType(tv.Type)
+		}
+		return false
+	}
+	// Raw AST fallback (without type info): only allow defer <ident>.Close() if the function uses .Rows(...)
+	if _, ok := sel.X.(*ast.Ident); !ok || proc == nil || proc.Func == nil {
+		return false
+	}
+	hasRowsCall := false
+	ast.Inspect(proc.Func, func(n ast.Node) bool {
+		if hasRowsCall {
+			return false
+		}
+		if call, ok := n.(*ast.CallExpr); ok {
+			if s, ok := call.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "Rows" {
+				hasRowsCall = true
+				return false
+			}
+		}
+		return true
+	})
+	return hasRowsCall
 }

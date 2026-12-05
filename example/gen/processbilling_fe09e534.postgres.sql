@@ -1,5 +1,5 @@
 CREATE OR REPLACE FUNCTION
-processbilling_9587f7c3(p_userID BIGINT, p_amount NUMERIC)
+processbilling_fe09e534(p_userID BIGINT, p_amount NUMERIC)
 RETURNS TABLE(id BIGINT, total NUMERIC)
 LANGUAGE plpgsql AS $$
 #variable_conflict use_column

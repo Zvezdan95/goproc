@@ -1,10 +1,10 @@
 CREATE OR REPLACE PROCEDURE
-complexformattest_bfb65cc6(p_action BIGINT, p_data TEXT)
+complexformattest_82ef5920(p_action BIGINT, p_data TEXT)
 LANGUAGE plpgsql AS $$
 #variable_conflict use_variable
 DECLARE
-v_status TEXT;
-v_i BIGINT;
+	v_status TEXT := '';
+	v_i BIGINT := 0;
 BEGIN
 	IF p_action = 1 THEN
 		v_status := 'START';

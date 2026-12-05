@@ -22,6 +22,8 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 
 	var bodyBuf bytes.Buffer
 	var varDecls bytes.Buffer
+	cursorQueries := make(map[string]string)
+	cursorSeq := 0
 	funcName := fmt.Sprintf("%s_%s", strings.ToLower(proc.Name), hash)
 
 	analysis, _ := AnalyzeCallGraph(proc)
@@ -181,6 +183,21 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 			return "(" + extractArg(e.X) + ")"
 		case *ast.SelectorExpr:
 			if xId, ok := e.X.(*ast.Ident); ok {
+				if varCtx.GormResultVars[xId.Name] {
+					if e.Sel.Name == "RowsAffected" {
+						flat := xId.Name + "_RowsAffected"
+						if !declaredVars[flat] {
+							declaredVars[flat] = true
+							localVarMap[flat] = true
+							varSQLTypes[flat] = "BIGINT"
+							varDecls.WriteString(fmt.Sprintf("\tv_%s BIGINT := 0;\n", flat))
+						}
+						return "v_" + flat
+					}
+					if e.Sel.Name == "Error" {
+						return "NULL"
+					}
+				}
 				if ls, ok := varCtx.LocalStructs[xId.Name]; ok {
 					if fi, ok := ls.FieldByGo[e.Sel.Name]; ok {
 						declareStructField(xId.Name, fi)
@@ -189,6 +206,19 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 				}
 				if varCtx.ReturnVarNames[xId.Name] {
 					return "v_" + e.Sel.Name
+				}
+			}
+			// Handle nested struct field selector (e.g. u.Company.Name -> v_u_Company_Name)
+			if innerSel, ok := e.X.(*ast.SelectorExpr); ok {
+				if rootId, ok := innerSel.X.(*ast.Ident); ok {
+					if ls, ok := varCtx.LocalStructs[rootId.Name]; ok {
+						if assoc, ok := ls.Associations[innerSel.Sel.Name]; ok && assoc.TargetStruct != nil {
+							if fi, ok := assoc.TargetStruct.FieldByGo[e.Sel.Name]; ok {
+								declareStructField(rootId.Name+"_"+innerSel.Sel.Name, fi)
+							}
+						}
+						return "v_" + rootId.Name + "_" + innerSel.Sel.Name + "_" + e.Sel.Name
+					}
 				}
 			}
 			return "v_" + e.Sel.Name
@@ -208,7 +238,19 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 				}
 			}
 
-			// 2. fmt.Sprintf formatting
+			// 2. fmt.Sprintf formatting & errors.Is(<result>.Error / err, gorm.ErrRecordNotFound | sql.ErrNoRows)
+			if targetName, isBareErr, ok := isErrorsIsNotFoundCall(e); ok {
+				if isBareErr || varCtx.GormResultVars[targetName] {
+					flat := targetName + "_RowsAffected"
+					if !declaredVars[flat] {
+						declaredVars[flat] = true
+						localVarMap[flat] = true
+						varSQLTypes[flat] = "BIGINT"
+						varDecls.WriteString(fmt.Sprintf("\tv_%s BIGINT := 0;\n", flat))
+					}
+					return fmt.Sprintf("v_%s = 0", flat)
+				}
+			}
 			if sel, ok := e.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Sprintf" {
 				if len(e.Args) >= 1 {
 					if lit, ok := e.Args[0].(*ast.BasicLit); ok {
@@ -725,8 +767,9 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 	topLevelInitedVars := make(map[string]bool)
 	resVarTypes := make(map[string]string)
 	declareVar := func(name string, typeNode ast.Expr, valExpr ast.Expr) {
-		if declaredVars[name] || name == "res" || name == "err" || name == "_" || name == "tx" || isGormDBTypeExpr(typeNode) ||
-			varCtx.LocalStructs[name] != nil || varCtx.SliceVars[name] || (varCtx.ReturnVarNames[name] && varCtx.ReturnStruct != nil) {
+		if declaredVars[name] || name == "res" || name == "err" || name == "_" || name == "tx" || name == "ctx" ||
+			isGormDBTypeExpr(typeNode) || isContextTypeExpr(typeNode) || isContextCallExpr(valExpr) || isSQLRowsTypeExpr(typeNode) ||
+			varCtx.isNonScalarVar(name) {
 			return
 		}
 		declaredVars[name] = true
@@ -810,33 +853,84 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 		emittedResSelect = true
 		hasEmittedSelect = true
 	}
-	emitQuery := func(expr ast.Expr) bool {
-		pq := parseGormQueryChain(proc, expr, "postgres", varCtx, extractArg, declareStructField)
-		if pq == nil {
+	overwrittenQueries := findOverwrittenReturnQueries(fn.Body, varCtx)
+	var emittedReturnQueryCols []returnColSpec
+
+	emitQueryWithOpts := func(expr ast.Expr, lhsDestName string, resultVarName string) bool {
+		pqs := parseGormQueryChains(proc, expr, lhsDestName, "postgres", varCtx, extractArg, declareStructField)
+		if len(pqs) == 0 {
 			return false
 		}
-		switch pq.Kind {
-		case gormQuerySelectInto:
-			emitPostgresSelectIntoQuery(&bodyBuf, pq.SQL, pq.IntoVars, pq.IsMultiline)
-			return true
-		case gormQuerySelectResult:
-			trimmedQuery := strings.TrimSpace(pq.SQL)
-			if len(resFields) > 0 || hasResFieldAssignments {
-				if len(resFields) > 0 && !emittedResSelect {
-					emitResFieldsSelect()
-				}
-				rest := strings.TrimSpace(trimmedQuery[len("SELECT"):])
-				bodyBuf.WriteString("PERFORM " + rest + ";\n")
-			} else {
-				bodyBuf.WriteString("RETURN QUERY " + trimmedQuery + ";\n")
-				hasEmittedSelect = true
+		raVar := ""
+		if resultVarName != "" && varCtx.GormResultNeedsRowsAffected[resultVarName] {
+			flat := resultVarName + "_RowsAffected"
+			if !declaredVars[flat] {
+				declaredVars[flat] = true
+				localVarMap[flat] = true
+				varSQLTypes[flat] = "BIGINT"
+				varDecls.WriteString(fmt.Sprintf("\tv_%s BIGINT := 0;\n", flat))
 			}
-			return true
-		case gormQueryExec:
-			bodyBuf.WriteString(pq.SQL + ";\n")
-			return true
+			raVar = "v_" + flat
+		} else if resultVarName == "" && varCtx.NeedsLastQueryRowsAffected {
+			flat := "err_RowsAffected"
+			if !declaredVars[flat] {
+				declaredVars[flat] = true
+				localVarMap[flat] = true
+				varSQLTypes[flat] = "BIGINT"
+				varDecls.WriteString(fmt.Sprintf("\tv_%s BIGINT := 0;\n", flat))
+			}
+			raVar = "v_" + flat
 		}
-		return false
+		for idx, pq := range pqs {
+			curRA := ""
+			if idx == len(pqs)-1 && pq.Kind != gormQueryCursor {
+				curRA = raVar
+			}
+			switch pq.Kind {
+			case gormQueryCursor:
+				if lhsDestName != "" {
+					cursorQueries[lhsDestName] = pq.SQL
+				}
+			case gormQuerySelectInto:
+				emitPostgresSelectIntoQuery(&bodyBuf, pq.SQL, pq.IntoVars, pq.IsMultiline, curRA)
+			case gormQuerySelectResult:
+				trimmedQuery := strings.TrimSpace(pq.SQL)
+				isNonReturnedResult := len(resFields) > 0 || hasResFieldAssignments ||
+					overwrittenQueries[expr] ||
+					(analysis != nil && !analysis.ReturnsResult) ||
+					(analysis != nil && analysis.ReturnsResult && varCtx.ReturnStruct == nil && pq.DestName != "" && !varCtx.ReturnVarNames[pq.DestName]) ||
+					(analysis != nil && analysis.ReturnsResult && varCtx.ReturnStruct != nil && pq.DestName != "" && !varCtx.ReturnVarNames[pq.DestName])
+				if isNonReturnedResult {
+					if len(resFields) > 0 && !emittedResSelect {
+						emitResFieldsSelect()
+					}
+					if strings.HasPrefix(strings.ToUpper(trimmedQuery), "SELECT") {
+						rest := strings.TrimSpace(trimmedQuery[len("SELECT"):])
+						bodyBuf.WriteString("PERFORM " + rest + ";\n")
+					} else {
+						bodyBuf.WriteString(trimmedQuery + ";\n")
+					}
+				} else {
+					bodyBuf.WriteString("RETURN QUERY " + trimmedQuery + ";\n")
+					hasEmittedSelect = true
+					if len(pq.ResultCols) > 0 {
+						emittedReturnQueryCols = pq.ResultCols
+					}
+				}
+				if curRA != "" {
+					bodyBuf.WriteString(fmt.Sprintf("GET DIAGNOSTICS %s = ROW_COUNT;\n", curRA))
+				}
+			case gormQueryExec:
+				bodyBuf.WriteString(pq.SQL + ";\n")
+				if curRA != "" {
+					bodyBuf.WriteString(fmt.Sprintf("GET DIAGNOSTICS %s = ROW_COUNT;\n", curRA))
+				}
+			}
+		}
+		return true
+	}
+	emitQuery := func(expr ast.Expr) bool {
+		return emitQueryWithOpts(expr, "", "")
 	}
 
 	// Emit procedure doc comments (excluding //gorm:... directives) at the top of BEGIN
@@ -963,6 +1057,9 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 			}
 			target := extractArg(s.X)
 			bodyBuf.WriteString(fmt.Sprintf("%s := %s %s 1;\n", target, target, op))
+		case *ast.DeferStmt:
+			// defer rows.Close() is handled automatically by PostgreSQL FOR ... IN SELECT LOOP
+			return
 		case *ast.DeclStmt:
 			if gen, ok := s.Decl.(*ast.GenDecl); ok {
 				for _, spec := range gen.Specs {
@@ -974,6 +1071,21 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 							} else if len(vSpec.Values) > 0 {
 								val = vSpec.Values[0]
 							}
+							if name.Name == "ctx" || isContextTypeExpr(vSpec.Type) || isContextCallExpr(val) {
+								continue
+							}
+							if val != nil && isNonTerminalGormBuilderExpr(val) {
+								varCtx.SubqueryVars[name.Name] = val
+								continue
+							}
+							if val != nil && isGormDBResultCallExpr(val) {
+								emitQueryWithOpts(val, "", name.Name)
+								continue
+							}
+							if val != nil && isGormRowsCallExpr(val) {
+								emitQueryWithOpts(val, name.Name, "")
+								continue
+							}
 							declareVar(name.Name, vSpec.Type, val)
 							if ls := varCtx.LocalStructs[name.Name]; ls != nil {
 								if val != nil {
@@ -982,13 +1094,29 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 										litExpr = u.X
 									}
 									if comp, ok := litExpr.(*ast.CompositeLit); ok {
+										recordStructPKInitFromCompLit(varCtx, name.Name, ls, comp, extractArg)
 										for _, elt := range comp.Elts {
 											if kv, ok := elt.(*ast.KeyValueExpr); ok {
 												if keyId, ok := kv.Key.(*ast.Ident); ok {
 													if fi, ok := ls.FieldByGo[keyId.Name]; ok {
 														declareStructField(name.Name, fi)
+														bodyBuf.WriteString(fmt.Sprintf("v_%s_%s := %s;\n", name.Name, keyId.Name, extractArg(kv.Value)))
+													} else if assoc, ok := ls.Associations[keyId.Name]; ok && assoc.TargetStruct != nil {
+														if subComp, ok := isStructLitExpr(kv.Value); ok {
+															for _, sElt := range subComp.Elts {
+																if skv, ok := sElt.(*ast.KeyValueExpr); ok {
+																	if skId, ok := skv.Key.(*ast.Ident); ok {
+																		if sfi, ok := assoc.TargetStruct.FieldByGo[skId.Name]; ok {
+																			declareStructField(name.Name+"_"+keyId.Name, sfi)
+																			bodyBuf.WriteString(fmt.Sprintf("v_%s_%s_%s := %s;\n", name.Name, keyId.Name, skId.Name, extractArg(skv.Value)))
+																		}
+																	}
+																}
+															}
+														}
+													} else {
+														bodyBuf.WriteString(fmt.Sprintf("v_%s_%s := %s;\n", name.Name, keyId.Name, extractArg(kv.Value)))
 													}
-													bodyBuf.WriteString(fmt.Sprintf("v_%s_%s := %s;\n", name.Name, keyId.Name, extractArg(kv.Value)))
 												}
 											}
 										}
@@ -996,7 +1124,7 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 								}
 								continue
 							}
-							if varCtx.SliceVars[name.Name] || (varCtx.ReturnVarNames[name.Name] && varCtx.ReturnStruct != nil) {
+							if varCtx.isNonScalarVar(name.Name) {
 								continue
 							}
 							if name.Name != "_" && name.Name != "res" && name.Name != "err" && name.Name != "tx" && !isGormDBTypeExpr(vSpec.Type) && val != nil {
@@ -1011,6 +1139,37 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 		case *ast.AssignStmt:
 			if len(s.Rhs) == 1 && emitTxClosure(s.Rhs[0]) {
 				return
+			}
+			if len(s.Lhs) > 0 && len(s.Rhs) == 1 {
+				if id, ok := s.Lhs[0].(*ast.Ident); ok {
+					if id.Name == "ctx" && isContextCallExpr(s.Rhs[0]) {
+						return
+					}
+					if _, isMap := isMapLitExpr(s.Rhs[0]); isMap && varCtx.MapDestVars[id.Name] {
+						return
+					}
+					if comp, isSlice := isSliceLitExpr(s.Rhs[0], nil); isSlice {
+						varCtx.LocalSliceLits[id.Name] = comp
+						return
+					}
+					if isNonTerminalGormBuilderExpr(s.Rhs[0]) {
+						varCtx.SubqueryVars[id.Name] = s.Rhs[0]
+						return
+					}
+					if isGormRowsCallExpr(s.Rhs[0]) {
+						emitQueryWithOpts(s.Rhs[0], id.Name, "")
+						return
+					}
+					if isGormDBResultCallExpr(s.Rhs[0]) {
+						emitQueryWithOpts(s.Rhs[0], "", id.Name)
+						return
+					}
+					if _, isGen, okChain := collectGormChainSteps(s.Rhs[0]); okChain && isGen {
+						if emitQueryWithOpts(s.Rhs[0], id.Name, "") {
+							return
+						}
+					}
+				}
 			}
 			if len(s.Lhs) > 0 {
 				if id, ok := s.Lhs[0].(*ast.Ident); ok && (id.Name == "_" || id.Name == "err") {
@@ -1066,13 +1225,29 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 							rhsExpr = u.X
 						}
 						if comp, ok := rhsExpr.(*ast.CompositeLit); ok {
+							recordStructPKInitFromCompLit(varCtx, id.Name, ls, comp, extractArg)
 							for _, elt := range comp.Elts {
 								if kv, ok := elt.(*ast.KeyValueExpr); ok {
 									if keyId, ok := kv.Key.(*ast.Ident); ok {
 										if fi, ok := ls.FieldByGo[keyId.Name]; ok {
 											declareStructField(id.Name, fi)
+											bodyBuf.WriteString(fmt.Sprintf("v_%s_%s := %s;\n", id.Name, keyId.Name, extractArg(kv.Value)))
+										} else if assoc, ok := ls.Associations[keyId.Name]; ok && assoc.TargetStruct != nil {
+											if subComp, ok := isStructLitExpr(kv.Value); ok {
+												for _, sElt := range subComp.Elts {
+													if skv, ok := sElt.(*ast.KeyValueExpr); ok {
+														if skId, ok := skv.Key.(*ast.Ident); ok {
+															if sfi, ok := assoc.TargetStruct.FieldByGo[skId.Name]; ok {
+																declareStructField(id.Name+"_"+keyId.Name, sfi)
+																bodyBuf.WriteString(fmt.Sprintf("v_%s_%s_%s := %s;\n", id.Name, keyId.Name, skId.Name, extractArg(skv.Value)))
+															}
+														}
+													}
+												}
+											}
+										} else {
+											bodyBuf.WriteString(fmt.Sprintf("v_%s_%s := %s;\n", id.Name, keyId.Name, extractArg(kv.Value)))
 										}
-										bodyBuf.WriteString(fmt.Sprintf("v_%s_%s := %s;\n", id.Name, keyId.Name, extractArg(kv.Value)))
 									}
 								}
 							}
@@ -1114,6 +1289,13 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 						if ls := varCtx.LocalStructs[xId.Name]; ls != nil {
 							if fi, ok := ls.FieldByGo[fieldName]; ok {
 								declareStructField(xId.Name, fi)
+							}
+							if _, pkGo := primaryKeyColumn(ls, false); pkGo == fieldName && len(s.Rhs) > 0 {
+								if isZeroLitExpr(s.Rhs[0]) {
+									delete(varCtx.StructPKInit, xId.Name)
+								} else {
+									varCtx.StructPKInit[xId.Name] = extractArg(s.Rhs[0])
+								}
 							}
 							lhs = "v_" + xId.Name + "_" + fieldName
 						} else {
@@ -1177,6 +1359,62 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 				}
 			}
 		case *ast.ForStmt:
+			// Check for SQL cursor loop: `for rows.Next() { rows.Scan(...); ... }`
+			if rowsVar := extractRowsNextVar(s.Cond); rowsVar != "" {
+				if cursorSQL, ok := cursorQueries[rowsVar]; ok && s.Body != nil {
+					cursorSeq++
+					recVar := fmt.Sprintf("v_rec_%s", rowsVar)
+					loopLabel := fmt.Sprintf("cur_%s_loop", rowsVar)
+					if cursorSeq > 1 {
+						recVar = fmt.Sprintf("v_rec_%s_%d", rowsVar, cursorSeq)
+						loopLabel = fmt.Sprintf("cur_%s_%d_loop", rowsVar, cursorSeq)
+					}
+					varDecls.WriteString(fmt.Sprintf("\t%s RECORD;\n", recVar))
+
+					var scanVars []string
+					scanStmtIdx := -1
+					for idx, bs := range s.Body.List {
+						if vars, matched := extractRowsScanStmt(bs, rowsVar, cursorSQL, varCtx, extractArg, declareStructField); matched {
+							scanVars = vars
+							scanStmtIdx = idx
+							break
+						}
+					}
+
+					cols := splitSelectTopLevelColumns(cursorSQL)
+					needsLabel := hasLoopBranchStmt(s.Body)
+					stmtDepth++
+					if needsLabel {
+						loopStack = append(loopStack, loopContext{label: loopLabel})
+						bodyBuf.WriteString(fmt.Sprintf("<<%s>>\nFOR %s IN %s LOOP\n", loopLabel, recVar, cursorSQL))
+					} else {
+						bodyBuf.WriteString(fmt.Sprintf("FOR %s IN %s LOOP\n", recVar, cursorSQL))
+					}
+					for i, sv := range scanVars {
+						if i < len(cols) {
+							colAlias := extractColumnAliasOrName(cols[i])
+							if colAlias != "" {
+								bodyBuf.WriteString(fmt.Sprintf("%s := %s.%s;\n", sv, recVar, colAlias))
+							}
+						}
+					}
+					for idx, bs := range s.Body.List {
+						if idx == scanStmtIdx {
+							continue
+						}
+						walkStmt(bs)
+					}
+					if needsLabel {
+						loopStack = loopStack[:len(loopStack)-1]
+						bodyBuf.WriteString(fmt.Sprintf("END LOOP %s;\n", loopLabel))
+					} else {
+						bodyBuf.WriteString("END LOOP;\n")
+					}
+					stmtDepth--
+					return
+				}
+			}
+
 			if initAssign, ok := s.Init.(*ast.AssignStmt); ok {
 				if id, ok := initAssign.Lhs[0].(*ast.Ident); ok {
 					loopVar := "v_" + id.Name
@@ -1418,6 +1656,9 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 					return
 				}
 				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+					if xId, ok := sel.X.(*ast.Ident); ok && varCtx.CursorVars[xId.Name] && sel.Sel.Name == "Close" {
+						return
+					}
 					if pkgId, ok := sel.X.(*ast.Ident); ok && pkgId.Name == "gormproc" {
 						if sel.Sel.Name == "SelectInto" {
 							emitPostgresSelectInto(&bodyBuf, call, extractArg)
@@ -1465,6 +1706,9 @@ func ToPostgres(proc *parser.Procedure, hash string) (string, error) {
 
 	var finalBuf bytes.Buffer
 	retCols := extractPostgresReturnColumns(proc, resFields, resVarTypes)
+	if len(emittedReturnQueryCols) > 0 && len(resFields) == 0 {
+		retCols = emittedReturnQueryCols
+	}
 	if (analysis != nil && analysis.ReturnsResult) && (len(retCols) > 0 || hasEmittedSelect) {
 		var fnParams []string
 		for _, p := range params {

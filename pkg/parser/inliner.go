@@ -58,6 +58,8 @@ type inlineEngine struct {
 	externalCallReturnAST map[*ast.CallExpr]ast.Expr
 	inlinedVarTypes       map[string]types.Type
 	modelTableNames       map[*ast.CallExpr]string
+	modelTypes            map[*ast.CallExpr]types.Type
+	genericCallTypes      map[*ast.CallExpr]types.Type
 }
 
 func (e *inlineEngine) recordExternalCall(rewCall *ast.CallExpr, cc *classifiedCall) {
@@ -102,6 +104,12 @@ func ResolveAndInline(proc *Procedure) (*ast.FuncDecl, error) {
 	if proc.ModelTableNames == nil {
 		proc.ModelTableNames = make(map[*ast.CallExpr]string)
 	}
+	if proc.ModelTypes == nil {
+		proc.ModelTypes = make(map[*ast.CallExpr]types.Type)
+	}
+	if proc.GenericCallTypes == nil {
+		proc.GenericCallTypes = make(map[*ast.CallExpr]types.Type)
+	}
 
 	var rootRecvNamed *types.Named
 	if proc.Type != nil && proc.Type.Recv() != nil {
@@ -128,6 +136,8 @@ func ResolveAndInline(proc *Procedure) (*ast.FuncDecl, error) {
 		externalCallReturnAST: proc.ExternalCallReturnAST,
 		inlinedVarTypes:       proc.InlinedVarTypes,
 		modelTableNames:       proc.ModelTableNames,
+		modelTypes:            proc.ModelTypes,
+		genericCallTypes:      proc.GenericCallTypes,
 	}
 
 	var rootConcreteRecv types.Type
@@ -234,6 +244,50 @@ func isSQLRowType(t types.Type) bool {
 	return named.Obj().Name() == "Row" && named.Obj().Pkg().Path() == "database/sql"
 }
 
+func isSQLRowsType(t types.Type) bool {
+	named := unwrapNamed(t)
+	if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
+		return false
+	}
+	return named.Obj().Name() == "Rows" && named.Obj().Pkg().Path() == "database/sql"
+}
+
+func isGormGenericAPIType(t types.Type) bool {
+	named := unwrapNamed(t)
+	if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
+		return false
+	}
+	if named.Obj().Pkg().Path() != "gorm.io/gorm" {
+		return false
+	}
+	switch named.Obj().Name() {
+	case "Interface", "ChainInterface", "ExecInterface", "CreateInterface",
+		"SetUpdateOnlyInterface", "JoinBuilder", "PreloadBuilder":
+		return true
+	}
+	return false
+}
+
+func isGormDeletedAtType(t types.Type) bool {
+	named := unwrapNamed(t)
+	if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
+		return false
+	}
+	return named.Obj().Name() == "DeletedAt" && named.Obj().Pkg().Path() == "gorm.io/gorm"
+}
+
+func isStdScalarStruct(t types.Type) bool {
+	named := unwrapNamed(t)
+	if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
+		return false
+	}
+	pkgPath := named.Obj().Pkg().Path()
+	if pkgPath == "time" || pkgPath == "database/sql" {
+		return true
+	}
+	return pkgPath == "gorm.io/gorm" && named.Obj().Name() == "DeletedAt"
+}
+
 func isGormClauseType(t types.Type) bool {
 	named := unwrapNamed(t)
 	if named == nil || named.Obj() == nil || named.Obj().Pkg() == nil {
@@ -255,7 +309,7 @@ func isErrorType(t types.Type) bool {
 }
 
 func isNonErrorInterface(t types.Type) bool {
-	if t == nil || isErrorType(t) {
+	if t == nil || isErrorType(t) || isContextType(t) || isGormGenericAPIType(t) || isGormClauseType(t) {
 		return false
 	}
 	_, ok := t.Underlying().(*types.Interface)
@@ -285,7 +339,8 @@ func hasNonTablerMethod(named *types.Named) bool {
 }
 
 func isHelperOrServiceStruct(t types.Type) bool {
-	if t == nil || isGormDBType(t) || isContextType(t) || isGormClauseType(t) {
+	if t == nil || isGormDBType(t) || isContextType(t) || isGormClauseType(t) ||
+		isGormGenericAPIType(t) || isSQLRowType(t) || isSQLRowsType(t) || isStdScalarStruct(t) {
 		return false
 	}
 	named := unwrapNamed(t)
@@ -437,7 +492,13 @@ func bodyContainsGormSQL(body *ast.BlockStmt) bool {
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 			switch sel.Sel.Name {
 			case "Exec", "Raw", "SelectInto", "Transaction",
-				"Table", "Model", "First", "Take", "Last", "Find", "Pluck", "Count", "Scan", "Row":
+				"Table", "Model", "First", "Take", "Last", "Find", "Pluck", "Count", "Scan", "Row", "Rows",
+				"InnerJoins", "Unscoped", "G":
+				found = true
+				return false
+			}
+		} else if idx, ok := call.Fun.(*ast.IndexExpr); ok {
+			if sel, ok := idx.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "G" {
 				found = true
 				return false
 			}
@@ -447,23 +508,101 @@ func bodyContainsGormSQL(body *ast.BlockStmt) bool {
 	return found
 }
 
+func isGormQueryArgMethod(name string) bool {
+	switch name {
+	case "Where", "Or", "Not", "Select", "Omit", "Distinct", "Find", "First", "Take", "Last",
+		"Scan", "Pluck", "Joins", "InnerJoins", "Having", "Order", "Clauses", "Raw", "Exec",
+		"Table", "Model", "Group", "G", "AssociationFrom", "Has":
+		return true
+	}
+	return false
+}
+
 func (e *inlineEngine) validateFuncBodyConstructs(ctx *expandCtx, body *ast.BlockStmt) error {
 	if body == nil {
 		return nil
 	}
 	var firstErr error
-	txFuncLits := make(map[*ast.FuncLit]bool)
+	allowedFuncLits := make(map[*ast.FuncLit]bool)
+	allowedCompLits := make(map[*ast.CompositeLit]bool)
+	gormArgVars := make(map[string]bool)
+
+	// Pre-pass: collect allowed Transaction / Joins closures, GORM query argument composite literals,
+	// and variables referenced inside GORM query calls (e.g. `result := map[string]interface{}{}`, `ids := []int{1,2,3}`).
+	ast.Inspect(body, func(n ast.Node) bool {
+		if n == nil {
+			return false
+		}
+		if call, ok := n.(*ast.CallExpr); ok {
+			funName := ""
+			callFun := call.Fun
+			if idx, ok := callFun.(*ast.IndexExpr); ok {
+				callFun = idx.X
+			} else if idx, ok := callFun.(*ast.IndexListExpr); ok {
+				callFun = idx.X
+			}
+			if sel, ok := callFun.(*ast.SelectorExpr); ok {
+				funName = sel.Sel.Name
+			}
+			if funName == "Transaction" && len(call.Args) > 0 {
+				if lit, ok := call.Args[0].(*ast.FuncLit); ok {
+					allowedFuncLits[lit] = true
+				}
+			}
+			if funName == "Joins" && len(call.Args) >= 2 {
+				if lit, ok := call.Args[1].(*ast.FuncLit); ok {
+					allowedFuncLits[lit] = true
+				}
+			}
+			if isGormQueryArgMethod(funName) {
+				for _, arg := range call.Args {
+					ast.Inspect(arg, func(an ast.Node) bool {
+						if cl, ok := an.(*ast.CompositeLit); ok {
+							allowedCompLits[cl] = true
+						}
+						if id, ok := an.(*ast.Ident); ok {
+							gormArgVars[id.Name] = true
+						}
+						return true
+					})
+				}
+			}
+		}
+		return true
+	})
+
+	// Mark RHS slice/map composite literals of local variables passed into GORM calls as allowed
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.AssignStmt:
+			for i, lhs := range node.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok && gormArgVars[id.Name] && i < len(node.Rhs) {
+					ast.Inspect(node.Rhs[i], func(an ast.Node) bool {
+						if cl, ok := an.(*ast.CompositeLit); ok {
+							allowedCompLits[cl] = true
+						}
+						return true
+					})
+				}
+			}
+		case *ast.ValueSpec:
+			for i, name := range node.Names {
+				if gormArgVars[name.Name] && i < len(node.Values) {
+					ast.Inspect(node.Values[i], func(an ast.Node) bool {
+						if cl, ok := an.(*ast.CompositeLit); ok {
+							allowedCompLits[cl] = true
+						}
+						return true
+					})
+				}
+			}
+		}
+		return true
+	})
 
 	ast.Inspect(body, func(n ast.Node) bool {
 		if firstErr != nil || n == nil {
 			return false
-		}
-		if call, ok := n.(*ast.CallExpr); ok {
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Transaction" && len(call.Args) > 0 {
-				if lit, ok := call.Args[0].(*ast.FuncLit); ok {
-					txFuncLits[lit] = true
-				}
-			}
 		}
 		switch node := n.(type) {
 		case *ast.GoStmt:
@@ -475,20 +614,32 @@ func (e *inlineEngine) validateFuncBodyConstructs(ctx *expandCtx, body *ast.Bloc
 				firstErr = fmt.Errorf("channel receive operations are not allowed in gormproc (call chain: %s)", formatChain(ctx.callChain))
 			}
 		case *ast.DeferStmt:
-			firstErr = fmt.Errorf("defer statements are not supported in gormproc (call chain: %s)", formatChain(ctx.callChain))
+			allowed := false
+			if node.Call != nil && len(node.Call.Args) == 0 {
+				if sel, ok := node.Call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Close" {
+					if tv, ok := ctx.fn.Info.Types[sel.X]; ok && tv.Type != nil && isSQLRowsType(tv.Type) {
+						allowed = true
+					}
+				}
+			}
+			if !allowed {
+				firstErr = fmt.Errorf("defer statements are not supported in gormproc (call chain: %s)", formatChain(ctx.callChain))
+			}
 		case *ast.SelectStmt:
 			firstErr = fmt.Errorf("select statements are not supported in gormproc (call chain: %s)", formatChain(ctx.callChain))
 		case *ast.RangeStmt:
 			firstErr = fmt.Errorf("range loops cannot be transpiled to SQL; use indexed for loops (call chain: %s)", formatChain(ctx.callChain))
 		case *ast.FuncLit:
-			if !txFuncLits[node] {
+			if !allowedFuncLits[node] {
 				firstErr = fmt.Errorf("closures / anonymous functions cannot be transpiled to SQL (call chain: %s)", formatChain(ctx.callChain))
 			}
 		case *ast.CompositeLit:
-			if tv, ok := ctx.fn.Info.Types[node]; ok && tv.Type != nil {
-				switch tv.Type.Underlying().(type) {
-				case *types.Slice, *types.Map:
-					firstErr = fmt.Errorf("slice/map literals (%s) cannot be transpiled to SQL (call chain: %s)", tv.Type.String(), formatChain(ctx.callChain))
+			if !allowedCompLits[node] {
+				if tv, ok := ctx.fn.Info.Types[node]; ok && tv.Type != nil {
+					switch tv.Type.Underlying().(type) {
+					case *types.Slice, *types.Map:
+						firstErr = fmt.Errorf("slice/map literals (%s) cannot be transpiled to SQL (call chain: %s)", tv.Type.String(), formatChain(ctx.callChain))
+					}
 				}
 			}
 		}
@@ -905,19 +1056,36 @@ func (e *inlineEngine) classifyCall(ctx *expandCtx, call *ast.CallExpr) (*classi
 		return nil, fmt.Errorf("invalid function signature on '%s' (call chain: %s)", fnObj.Name(), formatChain(ctx.callChain))
 	}
 
-	// 3. GORM *gorm.DB & *sql.Row methods
+	// 3. GORM *gorm.DB, Generics API, clause.*, & *sql.Row / *sql.Rows methods
 	if sig.Recv() != nil && isGormDBType(sig.Recv().Type()) {
 		switch fnObj.Name() {
 		case "Transaction":
 			return &classifiedCall{kind: callKindTxBlock}, nil
-		case "Exec", "Raw", "Scan", "Row", "Rows", "WithContext",
+		case "Exec", "Raw", "Scan", "ScanRows", "Row", "Rows", "WithContext", "Unscoped",
 			"Table", "Model",
-			"Select", "Distinct", "Where", "Or", "Not", "Joins",
+			"Select", "Distinct", "Where", "Or", "Not", "Joins", "InnerJoins",
 			"Group", "Having", "Order", "Limit", "Offset", "Clauses",
 			"First", "Take", "Last", "Find", "Pluck", "Count":
 			return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
 		default:
 			return nil, fmt.Errorf("unsupported *gorm.DB method '%s' in SQL procedure (call chain: %s); use GORM query builder methods, tx.Exec, tx.Raw, or gormproc.SelectInto", fnObj.Name(), formatChain(ctx.callChain))
+		}
+	}
+	if sig.Recv() != nil && isGormGenericAPIType(sig.Recv().Type()) {
+		switch fnObj.Name() {
+		case "Raw", "Exec", "Table", "Select", "Omit", "MapColumns", "Distinct",
+			"Where", "Or", "Not", "Joins", "Preload",
+			"Group", "Having", "Order", "Limit", "Offset",
+			"First", "Take", "Last", "Find", "Scan", "Row", "Rows", "Count":
+			return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
+		default:
+			return nil, fmt.Errorf("unsupported GORM generics API method '%s' in SQL procedure (call chain: %s)", fnObj.Name(), formatChain(ctx.callChain))
+		}
+	}
+	if sig.Recv() != nil && isGormClauseType(sig.Recv().Type()) {
+		switch fnObj.Name() {
+		case "Association", "AssociationFrom", "As":
+			return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
 		}
 	}
 	if sig.Recv() != nil && isSQLRowType(sig.Recv().Type()) {
@@ -928,10 +1096,32 @@ func (e *inlineEngine) classifyCall(ctx *expandCtx, call *ast.CallExpr) (*classi
 			return nil, fmt.Errorf("unsupported *sql.Row method '%s' in SQL procedure (call chain: %s)", fnObj.Name(), formatChain(ctx.callChain))
 		}
 	}
+	if sig.Recv() != nil && isSQLRowsType(sig.Recv().Type()) {
+		switch fnObj.Name() {
+		case "Next", "Scan", "Close", "Err":
+			return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
+		default:
+			return nil, fmt.Errorf("unsupported *sql.Rows method '%s' in SQL procedure (call chain: %s)", fnObj.Name(), formatChain(ctx.callChain))
+		}
+	}
 
 	pkgPath := ""
 	if fnObj.Pkg() != nil {
 		pkgPath = fnObj.Pkg().Path()
+	}
+
+	// GORM v1.31+ Generics entry point & clause builders
+	if pkgPath == "gorm.io/gorm" && fnObj.Name() == "G" {
+		return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
+	}
+	if pkgPath == "gorm.io/gorm/clause" {
+		switch fnObj.Name() {
+		case "Has", "JoinTable":
+			return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
+		}
+	}
+	if pkgPath == "context" && (fnObj.Name() == "Background" || fnObj.Name() == "TODO") {
+		return &classifiedCall{kind: callKindBuiltinOrSQL}, nil
 	}
 
 	// 4. gormproc polyfills & allowed SQL-mapped stdlib helpers
@@ -1686,8 +1876,8 @@ func (e *inlineEngine) expandStmt(ctx *expandCtx, stmt ast.Stmt, isRoot bool, is
 			}
 			for idx, name := range vs.Names {
 				obj := ctx.fn.Info.Defs[name]
-				if obj != nil && (isNonErrorInterface(obj.Type()) || isHelperOrServiceStruct(obj.Type())) {
-					// Elide pure compile-time helper/interface declarations from SQL output
+				if obj != nil && (isNonErrorInterface(obj.Type()) || isHelperOrServiceStruct(obj.Type()) || isContextType(obj.Type())) {
+					// Elide pure compile-time helper/interface/context declarations from SQL output
 					continue
 				}
 				targetName := name.Name
@@ -1701,7 +1891,12 @@ func (e *inlineEngine) expandStmt(ctx *expandCtx, stmt ast.Stmt, isRoot bool, is
 				}
 				var typExpr ast.Expr
 				if obj != nil && name.Name != "res" {
-					typExpr = typeToASTExpr(obj.Type())
+					_, isSt := unwrapStructType(obj.Type())
+					_, isSl := obj.Type().Underlying().(*types.Slice)
+					_, isMap := obj.Type().Underlying().(*types.Map)
+					if vs.Type != nil || (!isSt && !isSl && !isMap && !isGormDBType(obj.Type()) && !isGormGenericAPIType(obj.Type()) && !isSQLRowsType(obj.Type())) {
+						typExpr = typeToASTExpr(obj.Type())
+					}
 				}
 				if vs.Type != nil {
 					// Preserve gormproc.JSON / gormproc.Decimal / *gormproc.Decimal / *gormproc.JSON / struct / slice types on original declarations
@@ -1782,14 +1977,14 @@ func (e *inlineEngine) expandStmt(ctx *expandCtx, stmt ast.Stmt, isRoot bool, is
 		return append(liftStmts, &ast.ExprStmt{X: rewritten}), false, nil
 
 	case *ast.AssignStmt:
-		// Elide helper/interface struct assignments
+		// Elide helper/interface/context struct assignments (e.g. ctx := context.Background())
 		if len(s.Lhs) == 1 {
 			if id, ok := s.Lhs[0].(*ast.Ident); ok && id.Name != "_" {
 				obj := ctx.fn.Info.Defs[id]
 				if obj == nil {
 					obj = ctx.fn.Info.Uses[id]
 				}
-				if obj != nil && (isNonErrorInterface(obj.Type()) || isHelperOrServiceStruct(obj.Type())) {
+				if obj != nil && (isNonErrorInterface(obj.Type()) || isHelperOrServiceStruct(obj.Type()) || isContextType(obj.Type())) {
 					return nil, false, nil
 				}
 			}
@@ -2117,6 +2312,16 @@ func (e *inlineEngine) expandStmt(ctx *expandCtx, stmt ast.Stmt, isRoot bool, is
 	case *ast.BranchStmt:
 		return []ast.Stmt{&ast.BranchStmt{Tok: s.Tok, Label: s.Label}}, false, nil
 
+	case *ast.DeferStmt:
+		if s.Call != nil {
+			rewCall, liftStmts, err := e.rewriteCallArgs(ctx, s.Call)
+			if err != nil {
+				return nil, false, err
+			}
+			return append(liftStmts, &ast.DeferStmt{Call: rewCall}), false, nil
+		}
+		return nil, false, nil
+
 	case *ast.ReturnStmt:
 		// Check `return s.db.Transaction(...)` or `return inlinedHelper(...)`
 		if len(s.Results) == 1 {
@@ -2324,6 +2529,22 @@ func (e *inlineEngine) rewriteCallArgs(ctx *expandCtx, call *ast.CallExpr) (*ast
 		if tbl := e.resolveModelArgTableName(ctx, call.Args[0]); tbl != "" && e.modelTableNames != nil {
 			e.modelTableNames[rewCall] = tbl
 		}
+		if ctx != nil && ctx.fn != nil && ctx.fn.Info != nil && e.modelTypes != nil {
+			if tv, ok := ctx.fn.Info.Types[call.Args[0]]; ok && tv.Type != nil {
+				e.modelTypes[rewCall] = tv.Type
+			}
+		}
+	}
+	if idxExpr, ok := call.Fun.(*ast.IndexExpr); ok {
+		if sel, ok := idxExpr.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "G" {
+			if ctx != nil && ctx.fn != nil && ctx.fn.Info != nil && e.genericCallTypes != nil {
+				if inst, ok := ctx.fn.Info.Instances[sel.Sel]; ok && inst.TypeArgs != nil && inst.TypeArgs.Len() > 0 {
+					e.genericCallTypes[rewCall] = inst.TypeArgs.At(0)
+				} else if tv, ok := ctx.fn.Info.Types[idxExpr.Index]; ok && tv.Type != nil {
+					e.genericCallTypes[rewCall] = tv.Type
+				}
+			}
+		}
 	}
 	return rewCall, liftStmts, nil
 }
@@ -2402,6 +2623,22 @@ func (e *inlineEngine) rewriteAndLiftExpr(ctx *expandCtx, expr ast.Expr) (ast.Ex
 			return nil, nil, err
 		}
 		return &ast.SelectorExpr{X: innerX, Sel: &ast.Ident{Name: ex.Sel.Name}}, liftX, nil
+
+	case *ast.FuncLit:
+		if ex.Body != nil {
+			var newBodyStmts []ast.Stmt
+			for _, st := range ex.Body.List {
+				expStmts, _, err := e.expandStmt(ctx, st, true, false)
+				if err != nil {
+					return nil, nil, err
+				}
+				newBodyStmts = append(newBodyStmts, expStmts...)
+			}
+			newLit := *ex
+			newLit.Body = &ast.BlockStmt{List: newBodyStmts}
+			return &newLit, nil, nil
+		}
+		return ex, nil, nil
 
 	case *ast.CompositeLit:
 		var liftAll []ast.Stmt
@@ -2548,9 +2785,19 @@ func (e *inlineEngine) rewriteExprSimple(ctx *expandCtx, expr ast.Expr) ast.Expr
 			Sel: &ast.Ident{Name: ex.Sel.Name},
 		}
 	case *ast.IndexExpr:
-		return e.rewriteExprSimple(ctx, ex.X)
+		return &ast.IndexExpr{
+			X:     e.rewriteExprSimple(ctx, ex.X),
+			Index: cloneExprBasic(ex.Index),
+		}
 	case *ast.IndexListExpr:
-		return e.rewriteExprSimple(ctx, ex.X)
+		indices := make([]ast.Expr, len(ex.Indices))
+		for i, idx := range ex.Indices {
+			indices[i] = cloneExprBasic(idx)
+		}
+		return &ast.IndexListExpr{
+			X:       e.rewriteExprSimple(ctx, ex.X),
+			Indices: indices,
+		}
 	default:
 		return cloneExprBasic(expr)
 	}
@@ -2576,9 +2823,17 @@ func cloneExprBasic(expr ast.Expr) ast.Expr {
 	case *ast.SelectorExpr:
 		return &ast.SelectorExpr{X: cloneExprBasic(ex.X), Sel: &ast.Ident{Name: ex.Sel.Name}}
 	case *ast.IndexExpr:
-		return cloneExprBasic(ex.X)
+		return &ast.IndexExpr{X: cloneExprBasic(ex.X), Index: cloneExprBasic(ex.Index)}
 	case *ast.IndexListExpr:
-		return cloneExprBasic(ex.X)
+		indices := make([]ast.Expr, len(ex.Indices))
+		for i, idx := range ex.Indices {
+			indices[i] = cloneExprBasic(idx)
+		}
+		return &ast.IndexListExpr{X: cloneExprBasic(ex.X), Indices: indices}
+	case *ast.ArrayType:
+		return &ast.ArrayType{Len: cloneExprBasic(ex.Len), Elt: cloneExprBasic(ex.Elt)}
+	case *ast.MapType:
+		return &ast.MapType{Key: cloneExprBasic(ex.Key), Value: cloneExprBasic(ex.Value)}
 	}
 	return expr
 }
