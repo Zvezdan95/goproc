@@ -376,7 +376,6 @@ func goTypeToMySQLSQL(t types.Type, fieldName string) string {
 }
 
 func extractPostgresReturnColumns(proc *parser.Procedure, resFields []string, resVarTypes map[string]string) []returnColSpec {
-	// 1. If we have full go/types signature on proc, extract exact struct columns or scalar return
 	if proc.Type != nil && proc.Type.Results() != nil {
 		res := proc.Type.Results()
 		for i := 0; i < res.Len(); i++ {
@@ -386,86 +385,76 @@ func extractPostgresReturnColumns(proc *parser.Procedure, resFields []string, re
 			}
 			unwrapped := unwrapReturnElementType(rt)
 			if st, ok := unwrapped.Underlying().(*types.Struct); ok {
-				var cols []returnColSpec
-				fieldTypeByName := make(map[string]string)
-				var collectCols func(s *types.Struct)
-				collectCols = func(s *types.Struct) {
-					for fIdx := 0; fIdx < s.NumFields(); fIdx++ {
-						f := s.Field(fIdx)
-						if !f.Exported() {
-							continue
-						}
-						tag := reflect.StructTag(s.Tag(fIdx)).Get("gorm")
-						if strings.TrimSpace(tag) == "-" {
-							continue
-						}
-						if f.Embedded() {
-							ft := f.Type()
-							if ptr, ok := ft.(*types.Pointer); ok {
-								ft = ptr.Elem()
-							}
-							if embSt, ok := ft.Underlying().(*types.Struct); ok && !isExcludedNonModelStruct(ft) {
-								collectCols(embSt)
-								continue
-							}
-						}
-						// Skip non-scalar association struct / slice-of-struct fields
-						if isAssociationFieldType(f.Type()) {
-							continue
-						}
-						colName := f.Name()
-						for _, part := range strings.Split(tag, ";") {
-							p := strings.TrimSpace(part)
-							if strings.HasPrefix(strings.ToLower(p), "column:") {
-								colName = strings.TrimSpace(p[len("column:"):])
-							}
-						}
-						pgTyp := goTypeToPostgresSQL(f.Type())
-						fieldTypeByName[f.Name()] = pgTyp
-						cols = append(cols, returnColSpec{
-							name:    colName,
-							sqlType: pgTyp,
-						})
-					}
-				}
-				collectCols(st)
-				if len(resFields) > 0 && len(resFields) == len(cols) {
-					// Match exact projected alias names from SELECT v_X AS X
-					var aligned []returnColSpec
-					for _, rf := range resFields {
-						stType := fieldTypeByName[rf]
-						if stType == "" {
-							stType = "TEXT"
-						}
-						aligned = append(aligned, returnColSpec{name: rf, sqlType: stType})
-					}
-					return aligned
-				}
-				return cols
+				return extractPostgresStructReturnCols(st, resFields)
 			}
 			if _, ok := unwrapped.Underlying().(*types.Basic); ok {
-				return []returnColSpec{{
-					name:    "result",
-					sqlType: goTypeToPostgresSQL(unwrapped),
-				}}
+				return []returnColSpec{{name: "result", sqlType: goTypeToPostgresSQL(unwrapped)}}
 			}
 		}
 	}
-
-	// 2. Fallback for raw AST unit tests without go/types
-	if len(resFields) > 0 {
-		var cols []returnColSpec
-		for _, f := range resFields {
-			t := resVarTypes[f]
-			if t == "" {
-				t = "TEXT"
-			}
-			cols = append(cols, returnColSpec{name: f, sqlType: t})
-		}
-		return cols
+	if len(resFields) == 0 {
+		return nil
 	}
+	cols := make([]returnColSpec, 0, len(resFields))
+	for _, f := range resFields {
+		t := resVarTypes[f]
+		if t == "" {
+			t = "TEXT"
+		}
+		cols = append(cols, returnColSpec{name: f, sqlType: t})
+	}
+	return cols
+}
 
-	return nil
+func extractPostgresStructReturnCols(st *types.Struct, resFields []string) []returnColSpec {
+	var cols []returnColSpec
+	fieldTypeByName := make(map[string]string)
+	collectPostgresStructCols(st, &cols, fieldTypeByName)
+	if len(resFields) > 0 && len(resFields) == len(cols) {
+		aligned := make([]returnColSpec, 0, len(resFields))
+		for _, rf := range resFields {
+			stType := fieldTypeByName[rf]
+			if stType == "" {
+				stType = "TEXT"
+			}
+			aligned = append(aligned, returnColSpec{name: rf, sqlType: stType})
+		}
+		return aligned
+	}
+	return cols
+}
+
+func collectPostgresStructCols(s *types.Struct, cols *[]returnColSpec, fieldTypeByName map[string]string) {
+	for fIdx := 0; fIdx < s.NumFields(); fIdx++ {
+		f := s.Field(fIdx)
+		if !f.Exported() {
+			continue
+		}
+		tag := reflect.StructTag(s.Tag(fIdx)).Get("gorm")
+		if strings.TrimSpace(tag) == "-" {
+			continue
+		}
+		if f.Embedded() {
+			ft := unwrapTypePointers(f.Type())
+			if embSt, ok := ft.Underlying().(*types.Struct); ok && !isExcludedNonModelStruct(ft) {
+				collectPostgresStructCols(embSt, cols, fieldTypeByName)
+				continue
+			}
+		}
+		if isAssociationFieldType(f.Type()) {
+			continue
+		}
+		colName := f.Name()
+		for _, part := range strings.Split(tag, ";") {
+			p := strings.TrimSpace(part)
+			if strings.HasPrefix(strings.ToLower(p), "column:") {
+				colName = strings.TrimSpace(p[len("column:"):])
+			}
+		}
+		pgTyp := goTypeToPostgresSQL(f.Type())
+		fieldTypeByName[f.Name()] = pgTyp
+		*cols = append(*cols, returnColSpec{name: colName, sqlType: pgTyp})
+	}
 }
 
 // extractReturnStructFieldTypes maps Go struct field names of a procedure's return struct
@@ -700,45 +689,52 @@ func stripMySQLIndexHints(s string) string {
 			i = end
 			continue
 		}
-		matchedHint := ""
-		for _, kw := range []string{"USE", "FORCE", "IGNORE"} {
-			if matchKeywordAt(upper, i, kw) {
-				matchedHint = kw
-				break
+		if endIdx, ok := matchMySQLIndexHintEnd(s, upper, i); ok {
+			cur := b.String()
+			if len(cur) > 0 && (cur[len(cur)-1] == ' ' || cur[len(cur)-1] == '\t') && (endIdx >= n || isSQLSpace(s[endIdx])) {
+				b.Reset()
+				b.WriteString(cur[:len(cur)-1])
 			}
-		}
-		if matchedHint != "" {
-			j := i + len(matchedHint)
-			for j < n && isSQLSpace(s[j]) {
-				j++
-			}
-			if matchKeywordAt(upper, j, "INDEX") {
-				j += len("INDEX")
-				for j < n && isSQLSpace(s[j]) {
-					j++
-				}
-				if j < n && s[j] == '(' {
-					closeIdx := findMatchingParen(s, j)
-					if closeIdx != -1 {
-						// Trim a single preceding space/tab if there is also space after ')' or end of line/string
-						cur := b.String()
-						if len(cur) > 0 && (cur[len(cur)-1] == ' ' || cur[len(cur)-1] == '\t') {
-							if closeIdx+1 >= n || isSQLSpace(s[closeIdx+1]) {
-								trimmed := cur[:len(cur)-1]
-								b.Reset()
-								b.WriteString(trimmed)
-							}
-						}
-						i = closeIdx + 1
-						continue
-					}
-				}
-			}
+			i = endIdx
+			continue
 		}
 		b.WriteByte(c)
 		i++
 	}
 	return b.String()
+}
+
+func matchMySQLIndexHintEnd(s, upper string, i int) (int, bool) {
+	matchedHint := ""
+	for _, kw := range []string{"USE", "FORCE", "IGNORE"} {
+		if matchKeywordAt(upper, i, kw) {
+			matchedHint = kw
+			break
+		}
+	}
+	if matchedHint == "" {
+		return 0, false
+	}
+	n := len(s)
+	j := i + len(matchedHint)
+	for j < n && isSQLSpace(s[j]) {
+		j++
+	}
+	if !matchKeywordAt(upper, j, "INDEX") {
+		return 0, false
+	}
+	j += len("INDEX")
+	for j < n && isSQLSpace(s[j]) {
+		j++
+	}
+	if j >= n || s[j] != '(' {
+		return 0, false
+	}
+	closeIdx := findMatchingParen(s, j)
+	if closeIdx == -1 {
+		return 0, false
+	}
+	return closeIdx + 1, true
 }
 
 func rewriteAsUnsigned(s string) string {
@@ -771,11 +767,28 @@ func rewriteAsUnsigned(s string) string {
 	return b.String()
 }
 
+func matchSQLFuncCallArgs(s, upper string, i int, fn string) (args []string, endIdx int, ok bool) {
+	if !matchKeywordAt(upper, i, fn) {
+		return nil, 0, false
+	}
+	j := i + len(fn)
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+		j++
+	}
+	if j >= len(s) || s[j] != '(' {
+		return nil, 0, false
+	}
+	closeIdx := findMatchingParen(s, j)
+	if closeIdx == -1 {
+		return nil, 0, false
+	}
+	return splitTopLevelArgs(s[j+1 : closeIdx]), closeIdx + 1, true
+}
+
 func rewriteJSONLength(s string) string {
 	var b strings.Builder
 	upper := strings.ToUpper(s)
 	n := len(s)
-	const fn = "JSON_LENGTH"
 	for i := 0; i < n; {
 		c := s[i]
 		if c == '\'' || c == '"' || c == '`' {
@@ -784,25 +797,16 @@ func rewriteJSONLength(s string) string {
 			i = end
 			continue
 		}
-		if matchKeywordAt(upper, i, fn) {
-			j := i + len(fn)
-			for j < n && (s[j] == ' ' || s[j] == '\t') {
-				j++
+		if args, endIdx, ok := matchSQLFuncCallArgs(s, upper, i, "JSON_LENGTH"); ok {
+			if len(args) == 1 {
+				b.WriteString(fmt.Sprintf("jsonb_array_length((%s)::jsonb)", rewriteJSONLength(args[0])))
+				i = endIdx
+				continue
 			}
-			if j < n && s[j] == '(' {
-				closeIdx := findMatchingParen(s, j)
-				if closeIdx != -1 {
-					args := splitTopLevelArgs(s[j+1 : closeIdx])
-					if len(args) == 1 {
-						b.WriteString(fmt.Sprintf("jsonb_array_length((%s)::jsonb)", rewriteJSONLength(args[0])))
-						i = closeIdx + 1
-						continue
-					} else if len(args) >= 2 {
-						b.WriteString(fmt.Sprintf("jsonb_array_length(jsonb_path_query_first((%s)::jsonb, (%s)::jsonpath))", rewriteJSONLength(args[0]), args[1]))
-						i = closeIdx + 1
-						continue
-					}
-				}
+			if len(args) >= 2 {
+				b.WriteString(fmt.Sprintf("jsonb_array_length(jsonb_path_query_first((%s)::jsonb, (%s)::jsonpath))", rewriteJSONLength(args[0]), args[1]))
+				i = endIdx
+				continue
 			}
 		}
 		b.WriteByte(c)
@@ -815,7 +819,6 @@ func rewriteJSONExtract(s string) string {
 	var b strings.Builder
 	upper := strings.ToUpper(s)
 	n := len(s)
-	const fn = "JSON_EXTRACT"
 	for i := 0; i < n; {
 		c := s[i]
 		if c == '\'' || c == '"' || c == '`' {
@@ -824,24 +827,11 @@ func rewriteJSONExtract(s string) string {
 			i = end
 			continue
 		}
-		if matchKeywordAt(upper, i, fn) {
-			j := i + len(fn)
-			for j < n && (s[j] == ' ' || s[j] == '\t') {
-				j++
-			}
-			if j < n && s[j] == '(' {
-				closeIdx := findMatchingParen(s, j)
-				if closeIdx != -1 {
-					args := splitTopLevelArgs(s[j+1 : closeIdx])
-					if len(args) >= 2 {
-						doc := rewriteJSONExtract(args[0])
-						path := args[1]
-						b.WriteString(fmt.Sprintf("(jsonb_path_query_first((%s)::jsonb, (%s)::jsonpath) #>> '{}')", doc, path))
-						i = closeIdx + 1
-						continue
-					}
-				}
-			}
+		if args, endIdx, ok := matchSQLFuncCallArgs(s, upper, i, "JSON_EXTRACT"); ok && len(args) >= 2 {
+			doc := rewriteJSONExtract(args[0])
+			b.WriteString(fmt.Sprintf("(jsonb_path_query_first((%s)::jsonb, (%s)::jsonpath) #>> '{}')", doc, args[1]))
+			i = endIdx
+			continue
 		}
 		b.WriteByte(c)
 		i++
@@ -885,12 +875,22 @@ func hasTopLevelKeyword(s, kw1, kw2 string) int {
 }
 
 func rewriteJSONArrayAgg(s string) string {
+	aggIdx, openIdx, closeIdx := findTopLevelJSONArrayAgg(s)
+	if aggIdx == -1 {
+		return s
+	}
+	expr := strings.TrimSpace(s[openIdx+1 : closeIdx])
+	if hasTopLevelKeyword(s, "GROUP", "BY") == -1 {
+		if orderExpr, newTail, ok := extractTrailingOrderByForAgg(s[closeIdx+1:]); ok {
+			return s[:aggIdx] + fmt.Sprintf("jsonb_agg(%s ORDER BY %s)::text", expr, orderExpr) + newTail
+		}
+	}
+	return s[:aggIdx] + fmt.Sprintf("jsonb_agg(%s)::text", expr) + rewriteJSONArrayAgg(s[closeIdx+1:])
+}
+
+func findTopLevelJSONArrayAgg(s string) (aggIdx, openIdx, closeIdx int) {
 	upper := strings.ToUpper(s)
 	const fn = "JSON_ARRAYAGG"
-	// Find first top-level JSON_ARRAYAGG(
-	aggIdx := -1
-	openIdx := -1
-	closeIdx := -1
 	depth := 0
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -906,80 +906,71 @@ func rewriteJSONArrayAgg(s string) string {
 			depth--
 			continue
 		}
-		if depth == 0 && matchKeywordAt(upper, i, fn) {
-			j := i + len(fn)
-			for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
-				j++
-			}
-			if j < len(s) && s[j] == '(' {
-				cl := findMatchingParen(s, j)
-				if cl != -1 {
-					aggIdx = i
-					openIdx = j
-					closeIdx = cl
-					break
-				}
+		if depth != 0 || !matchKeywordAt(upper, i, fn) {
+			continue
+		}
+		j := i + len(fn)
+		for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+			j++
+		}
+		if j < len(s) && s[j] == '(' {
+			if cl := findMatchingParen(s, j); cl != -1 {
+				return i, j, cl
 			}
 		}
 	}
-	if aggIdx == -1 {
-		return s
-	}
+	return -1, -1, -1
+}
 
-	expr := strings.TrimSpace(s[openIdx+1 : closeIdx])
-	hasGroupBy := hasTopLevelKeyword(s, "GROUP", "BY") != -1
-	if !hasGroupBy {
-		tail := s[closeIdx+1:]
-		orderIdx := hasTopLevelKeyword(tail, "ORDER", "BY")
-		if orderIdx != -1 {
-			// Advance past "ORDER" + whitespace + "BY" + whitespace
-			j := orderIdx + len("ORDER")
-			for j < len(tail) && isSQLSpace(tail[j]) {
-				j++
-			}
-			j += len("BY")
-			for j < len(tail) && isSQLSpace(tail[j]) {
-				j++
-			}
-			// Find end of ORDER BY expression (stop at LIMIT, OFFSET, FETCH, FOR, ;, or end)
-			orderEnd := len(tail)
-			tailUpper := strings.ToUpper(tail)
-			d := 0
-			for k := j; k < len(tail); k++ {
-				c := tail[k]
-				if c == '\'' || c == '"' || c == '`' {
-					k = skipQuotedSpan(tail, k) - 1
-					continue
-				}
-				if c == '(' {
-					d++
-					continue
-				}
-				if c == ')' && d > 0 {
-					d--
-					continue
-				}
-				if d == 0 {
-					if c == ';' || matchKeywordAt(tailUpper, k, "LIMIT") || matchKeywordAt(tailUpper, k, "OFFSET") || matchKeywordAt(tailUpper, k, "FETCH") || matchKeywordAt(tailUpper, k, "FOR") {
-						orderEnd = k
-						break
-					}
-				}
-			}
-			orderExpr := strings.TrimSpace(tail[j:orderEnd])
-			if orderExpr != "" {
-				beforeOrder := strings.TrimRight(tail[:orderIdx], " \t\r\n")
-				afterOrder := strings.TrimLeft(tail[orderEnd:], " \t")
-				newTail := beforeOrder
-				if afterOrder != "" {
-					newTail += " " + afterOrder
-				}
-				return s[:aggIdx] + fmt.Sprintf("jsonb_agg(%s ORDER BY %s)::text", expr, orderExpr) + newTail
-			}
+func extractTrailingOrderByForAgg(tail string) (orderExpr, newTail string, ok bool) {
+	orderIdx := hasTopLevelKeyword(tail, "ORDER", "BY")
+	if orderIdx == -1 {
+		return "", "", false
+	}
+	j := orderIdx + len("ORDER")
+	for j < len(tail) && isSQLSpace(tail[j]) {
+		j++
+	}
+	j += len("BY")
+	for j < len(tail) && isSQLSpace(tail[j]) {
+		j++
+	}
+	orderEnd := findOrderByClauseEnd(tail, j)
+	orderExpr = strings.TrimSpace(tail[j:orderEnd])
+	if orderExpr == "" {
+		return "", "", false
+	}
+	beforeOrder := strings.TrimRight(tail[:orderIdx], " \t\r\n")
+	afterOrder := strings.TrimLeft(tail[orderEnd:], " \t")
+	newTail = beforeOrder
+	if afterOrder != "" {
+		newTail += " " + afterOrder
+	}
+	return orderExpr, newTail, true
+}
+
+func findOrderByClauseEnd(tail string, start int) int {
+	tailUpper := strings.ToUpper(tail)
+	d := 0
+	for k := start; k < len(tail); k++ {
+		c := tail[k]
+		if c == '\'' || c == '"' || c == '`' {
+			k = skipQuotedSpan(tail, k) - 1
+			continue
+		}
+		if c == '(' {
+			d++
+			continue
+		}
+		if c == ')' && d > 0 {
+			d--
+			continue
+		}
+		if d == 0 && (c == ';' || matchKeywordAt(tailUpper, k, "LIMIT") || matchKeywordAt(tailUpper, k, "OFFSET") || matchKeywordAt(tailUpper, k, "FETCH") || matchKeywordAt(tailUpper, k, "FOR")) {
+			return k
 		}
 	}
-
-	return s[:aggIdx] + fmt.Sprintf("jsonb_agg(%s)::text", expr) + rewriteJSONArrayAgg(s[closeIdx+1:])
+	return len(tail)
 }
 
 // normalizeQueryForMySQL strips trailing top-level ORDER BY clauses from JSON_ARRAYAGG queries
@@ -1260,38 +1251,26 @@ func isErrExprRef(expr ast.Expr) bool {
 }
 
 func isSingleErrGuard(expr ast.Expr) bool {
-	for {
-		if p, ok := expr.(*ast.ParenExpr); ok {
-			expr = p.X
-			continue
-		}
-		break
-	}
+	expr = unwrapParenExpr(expr)
 	if bin, ok := expr.(*ast.BinaryExpr); ok && bin.Op == token.NEQ {
 		if isErrExprRef(bin.X) || isErrExprRef(bin.Y) {
 			return true
 		}
 	}
-	if un, ok := expr.(*ast.UnaryExpr); ok && un.Op == token.NOT {
-		inner := un.X
-		for {
-			if p, ok := inner.(*ast.ParenExpr); ok {
-				inner = p.X
-				continue
-			}
-			break
-		}
-		if call, ok := inner.(*ast.CallExpr); ok && len(call.Args) >= 1 {
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Is" {
-				if pkgId, ok := sel.X.(*ast.Ident); ok && pkgId.Name == "errors" {
-					if isErrExprRef(call.Args[0]) {
-						return true
-					}
-				}
-			}
-		}
+	un, ok := expr.(*ast.UnaryExpr)
+	if !ok || un.Op != token.NOT {
+		return false
 	}
-	return false
+	call, ok := unwrapParenExpr(un.X).(*ast.CallExpr)
+	if !ok || len(call.Args) < 1 {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Is" {
+		return false
+	}
+	pkgId, ok := sel.X.(*ast.Ident)
+	return ok && pkgId.Name == "errors" && isErrExprRef(call.Args[0])
 }
 
 func isErrCheck(expr ast.Expr) bool {
@@ -1361,15 +1340,9 @@ func isBoilerplateErrorReturn(stmt ast.Stmt) bool {
 	if stmt == nil {
 		return true
 	}
-	if ret, ok := stmt.(*ast.ReturnStmt); ok {
-		if len(ret.Results) == 1 {
-			if isErrExprRef(ret.Results[0]) {
-				return true
-			}
-		} else if len(ret.Results) == 2 {
-			if isErrExprRef(ret.Results[1]) {
-				return true
-			}
+	if ret, ok := stmt.(*ast.ReturnStmt); ok && len(ret.Results) >= 1 {
+		if isErrExprRef(ret.Results[len(ret.Results)-1]) {
+			return true
 		}
 	}
 	if block, ok := stmt.(*ast.BlockStmt); ok {
@@ -1384,46 +1357,36 @@ func inferConcreteTypeFromExpr(expr ast.Expr, dialect string, kt map[string]stri
 	if expr == nil {
 		return ""
 	}
-	intType := "BIGINT"
-	floatType := "DOUBLE"
-	strType := "VARCHAR(255)"
-	if dialect == "postgres" {
-		floatType = "NUMERIC"
-		strType = "TEXT"
-	}
+	d := newSQLDialect(dialect)
+	intType, floatType, strType := "BIGINT", d.sumAvgSQLType(), d.defaultTextType()
 
 	switch e := expr.(type) {
 	case *ast.BasicLit:
-		if e.Kind == token.INT {
+		switch e.Kind {
+		case token.INT:
 			if strings.Contains(e.Value, ".") {
 				return floatType
 			}
 			return intType
-		}
-		if e.Kind == token.FLOAT {
+		case token.FLOAT:
 			return floatType
-		}
-		if e.Kind == token.STRING {
+		case token.STRING:
 			return strType
 		}
 	case *ast.Ident:
 		if e.Name == "true" || e.Name == "false" {
 			return "BOOLEAN"
 		}
-		if kt != nil {
-			if t, ok := kt[e.Name]; ok && t != "" {
-				return t
-			}
+		if kt != nil && kt[e.Name] != "" {
+			return kt[e.Name]
 		}
 	case *ast.SelectorExpr:
 		if kt != nil {
-			if xId, ok := e.X.(*ast.Ident); ok {
-				if t, ok := kt[xId.Name+"_"+e.Sel.Name]; ok && t != "" {
-					return t
-				}
+			if xId, ok := e.X.(*ast.Ident); ok && kt[xId.Name+"_"+e.Sel.Name] != "" {
+				return kt[xId.Name+"_"+e.Sel.Name]
 			}
-			if t, ok := kt[e.Sel.Name]; ok && t != "" {
-				return t
+			if kt[e.Sel.Name] != "" {
+				return kt[e.Sel.Name]
 			}
 		}
 	case *ast.ParenExpr:
@@ -1441,63 +1404,65 @@ func inferConcreteTypeFromExpr(expr ast.Expr, dialect string, kt map[string]stri
 		switch e.Op {
 		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ, token.LAND, token.LOR:
 			return "BOOLEAN"
-		default:
-			if t := inferConcreteTypeFromExpr(e.X, dialect, kt); t != "" {
-				return t
-			}
-			if t := inferConcreteTypeFromExpr(e.Y, dialect, kt); t != "" {
-				return t
-			}
 		}
+		if t := inferConcreteTypeFromExpr(e.X, dialect, kt); t != "" {
+			return t
+		}
+		return inferConcreteTypeFromExpr(e.Y, dialect, kt)
 	case *ast.CallExpr:
-		callFun := e.Fun
-		if idxExpr, ok := callFun.(*ast.IndexExpr); ok {
-			callFun = idxExpr.X
-		} else if idxListExpr, ok := callFun.(*ast.IndexListExpr); ok {
-			callFun = idxListExpr.X
+		return inferCallExprSQLType(e, dialect, kt, intType, floatType, strType)
+	}
+	return ""
+}
+
+func inferCallExprSQLType(e *ast.CallExpr, dialect string, kt map[string]string, intType, floatType, strType string) string {
+	callFun := unwrapIndexExpr(e.Fun)
+	if id, ok := callFun.(*ast.Ident); ok {
+		switch id.Name {
+		case "int64", "uint64", "uint32", "uint", "int", "int32", "int16", "uint16", "len":
+			return intType
+		case "float64", "float32", "ABS", "FLOOR", "CEIL", "ROUND", "POW", "POWER":
+			return floatType
+		case "string":
+			return strType
+		case "bool":
+			return "BOOLEAN"
 		}
-		if id, ok := callFun.(*ast.Ident); ok {
-			switch id.Name {
-			case "int64", "uint64", "uint32", "uint", "int", "int32", "int16", "uint16", "len":
-				return intType
-			case "float64", "float32", "ABS", "FLOOR", "CEIL", "ROUND", "POW", "POWER":
-				return floatType
-			case "string":
-				return strType
-			case "bool":
-				return "BOOLEAN"
+		return ""
+	}
+	sel, ok := callFun.(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	switch sel.Sel.Name {
+	case "JSONLength", "LastInsertID",
+		"Mod", "BitCount", "CharLength", "ByteLength", "FindInSet", "Locate",
+		"DateDiff", "TimestampDiff", "UnixTimestamp", "RowCount",
+		"Count", "Update", "Updates", "Delete":
+		return intType
+	case "JSONExtractString", "Now",
+		"JSONArrayAppend", "JSONMergePreserve", "JSONObject", "JSONArray", "JSONSet", "JSONInsert", "JSONReplace", "JSONRemove",
+		"JSONKeys", "JSONQuote", "JSONUnquote", "JSONExtract", "JSONType", "JSONSearch",
+		"Concat", "ConcatWS", "Lower", "Upper", "Trim", "LTrim", "RTrim", "TrimTrailing", "TrimLeading",
+		"Replace", "Substring", "SubstringIndex", "Left", "Right", "LPad", "RPad", "Format",
+		"DateFormat", "DateAdd", "DateSub", "FromUnixTime", "CurDate", "UTCDate", "UTCTimestamp",
+		"UUID", "MD5", "SHA2", "Sprintf", "IfNullString", "JSON":
+		return strType
+	case "JSONExtractFloat64",
+		"Abs", "Round", "Floor", "Ceil", "Pow", "Rand", "Decimal":
+		return floatType
+	case "JSONOverlaps", "JSONContains", "JSONContainsPath", "JSONValid":
+		return "BOOLEAN"
+	case "If":
+		for i := 1; i < len(e.Args); i++ {
+			if t := inferConcreteTypeFromExpr(e.Args[i], dialect, kt); t != "" {
+				return t
 			}
-		} else if sel, ok := callFun.(*ast.SelectorExpr); ok {
-			switch sel.Sel.Name {
-			case "JSONLength", "LastInsertID",
-				"Mod", "BitCount", "CharLength", "ByteLength", "FindInSet", "Locate",
-				"DateDiff", "TimestampDiff", "UnixTimestamp", "RowCount":
-				return intType
-			case "JSONExtractString", "Now",
-				"JSONArrayAppend", "JSONMergePreserve", "JSONObject", "JSONArray", "JSONSet", "JSONInsert", "JSONReplace", "JSONRemove",
-				"JSONKeys", "JSONQuote", "JSONUnquote", "JSONExtract", "JSONType", "JSONSearch",
-				"Concat", "ConcatWS", "Lower", "Upper", "Trim", "LTrim", "RTrim", "TrimTrailing", "TrimLeading",
-				"Replace", "Substring", "SubstringIndex", "Left", "Right", "LPad", "RPad", "Format",
-				"DateFormat", "DateAdd", "DateSub", "FromUnixTime", "CurDate", "UTCDate", "UTCTimestamp",
-				"UUID", "MD5", "SHA2", "Sprintf", "IfNullString", "JSON":
-				return strType
-			case "JSONExtractFloat64",
-				"Abs", "Round", "Floor", "Ceil", "Pow", "Rand", "Decimal":
-				return floatType
-			case "JSONOverlaps", "JSONContains", "JSONContainsPath", "JSONValid":
-				return "BOOLEAN"
-			case "If":
-				for i := 1; i < len(e.Args); i++ {
-					if t := inferConcreteTypeFromExpr(e.Args[i], dialect, kt); t != "" {
-						return t
-					}
-				}
-			case "IfNull", "Coalesce", "NullIf", "Greatest", "Least":
-				for _, arg := range e.Args {
-					if t := inferConcreteTypeFromExpr(arg, dialect, kt); t != "" {
-						return t
-					}
-				}
+		}
+	case "IfNull", "Coalesce", "NullIf", "Greatest", "Least":
+		for _, arg := range e.Args {
+			if t := inferConcreteTypeFromExpr(arg, dialect, kt); t != "" {
+				return t
 			}
 		}
 	}
@@ -1832,32 +1797,6 @@ func isSQLRowsTypeExpr(typeNode ast.Expr) bool {
 	return false
 }
 
-// isPtrParamAssigned returns true if paramName is mutated via pointer dereference (*paramName = ...)
-// inside body.
-func isPtrParamAssigned(body *ast.BlockStmt, paramName string) bool {
-	if body == nil || paramName == "" {
-		return false
-	}
-	assigned := false
-	ast.Inspect(body, func(n ast.Node) bool {
-		if assigned || n == nil {
-			return false
-		}
-		if as, ok := n.(*ast.AssignStmt); ok {
-			for _, lhs := range as.Lhs {
-				if star, ok := lhs.(*ast.StarExpr); ok {
-					if id, ok := star.X.(*ast.Ident); ok && id.Name == paramName {
-						assigned = true
-						return false
-					}
-				}
-			}
-		}
-		return true
-	})
-	return assigned
-}
-
 func rewriteUnsignedTypesAndCharsets(s string) string {
 	var b strings.Builder
 	upper := strings.ToUpper(s)
@@ -1871,112 +1810,125 @@ func rewriteUnsignedTypesAndCharsets(s string) string {
 			i = end
 			continue
 		}
-		// 0. In CREATE TEMPORARY TABLE, rewrite VARCHAR(n) / CHAR(n) to TEXT so RETURN QUERY matches RETURNS TABLE(..., TEXT)
-		if isTempTable && (matchKeywordAt(upper, i, "VARCHAR") || matchKeywordAt(upper, i, "CHAR")) {
-			kwLen := len("VARCHAR")
-			if matchKeywordAt(upper, i, "CHAR") {
-				kwLen = len("CHAR")
-			}
-			j := i + kwLen
-			for j < n && (s[j] == ' ' || s[j] == '\t') {
-				j++
-			}
-			if j < n && s[j] == '(' {
-				closeIdx := findMatchingParen(s, j)
-				if closeIdx != -1 {
-					b.WriteString("TEXT")
-					i = closeIdx + 1
-					continue
-				}
+		if isTempTable {
+			if nextIdx, ok := matchTempTableCharType(s, upper, i); ok {
+				b.WriteString("TEXT")
+				i = nextIdx
+				continue
 			}
 		}
-		// 1. Check INT UNSIGNED, BIGINT UNSIGNED, SMALLINT UNSIGNED, TINYINT UNSIGNED, INTEGER UNSIGNED
-		matchedType := ""
-		replacementType := ""
-		for _, pair := range [][2]string{
-			{"BIGINT", "BIGINT"},
-			{"INTEGER", "BIGINT"},
-			{"INT", "BIGINT"},
-			{"SMALLINT", "INTEGER"},
-			{"TINYINT", "SMALLINT"},
-		} {
-			if matchKeywordAt(upper, i, pair[0]) {
-				j := i + len(pair[0])
-				wsStart := j
-				for j < n && isSQLSpace(s[j]) {
-					j++
-				}
-				if j > wsStart && matchKeywordAt(upper, j, "UNSIGNED") {
-					matchedType = pair[0]
-					replacementType = pair[1]
-					i = j + len("UNSIGNED")
-					break
-				}
-			}
-		}
-		if matchedType != "" {
-			b.WriteString(replacementType)
+		if repl, nextIdx, ok := matchUnsignedIntType(s, upper, i); ok {
+			b.WriteString(repl)
+			i = nextIdx
 			continue
 		}
-
-		// 2. Check CHARACTER SET <ident> / CHARSET <ident> / COLLATE <ident>
-		if matchKeywordAt(upper, i, "CHARACTER") {
-			j := i + len("CHARACTER")
-			ws1 := j
-			for j < n && isSQLSpace(s[j]) {
-				j++
-			}
-			if j > ws1 && matchKeywordAt(upper, j, "SET") {
-				j += len("SET")
-				ws2 := j
-				for j < n && isSQLSpace(s[j]) {
-					j++
-				}
-				if j > ws2 && j < n && isIdentByte(s[j]) {
-					for j < n && isIdentByte(s[j]) {
-						j++
-					}
-					cur := b.String()
-					if len(cur) > 0 && (cur[len(cur)-1] == ' ' || cur[len(cur)-1] == '\t') && (j >= n || isSQLSpace(s[j]) || s[j] == ',' || s[j] == ')') {
-						b.Reset()
-						b.WriteString(cur[:len(cur)-1])
-						upper = strings.ToUpper(s)
-					}
-					i = j
-					continue
-				}
-			}
-		}
-		skippedKw := false
-		for _, kw := range []string{"CHARSET", "COLLATE", "ENGINE"} {
-			if matchKeywordAt(upper, i, kw) {
-				j := i + len(kw)
-				for j < n && (isSQLSpace(s[j]) || s[j] == '=') {
-					j++
-				}
-				if j < n && isIdentByte(s[j]) {
-					for j < n && isIdentByte(s[j]) {
-						j++
-					}
-					cur := b.String()
-					if len(cur) > 0 && (cur[len(cur)-1] == ' ' || cur[len(cur)-1] == '\t') && (j >= n || isSQLSpace(s[j]) || s[j] == ',' || s[j] == ')' || s[j] == ';') {
-						b.Reset()
-						b.WriteString(cur[:len(cur)-1])
-					}
-					i = j
-					skippedKw = true
-					break
-				}
-			}
-		}
-		if skippedKw {
+		if nextIdx, ok := matchCharsetOrTableOption(s, upper, i, &b); ok {
+			i = nextIdx
 			continue
 		}
-
 		b.WriteByte(c)
 		i++
 	}
 	return b.String()
+}
+
+func matchTempTableCharType(s, upper string, i int) (int, bool) {
+	kwLen := 0
+	if matchKeywordAt(upper, i, "VARCHAR") {
+		kwLen = len("VARCHAR")
+	} else if matchKeywordAt(upper, i, "CHAR") {
+		kwLen = len("CHAR")
+	} else {
+		return 0, false
+	}
+	j := i + kwLen
+	for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+		j++
+	}
+	if j < len(s) && s[j] == '(' {
+		if closeIdx := findMatchingParen(s, j); closeIdx != -1 {
+			return closeIdx + 1, true
+		}
+	}
+	return 0, false
+}
+
+func matchUnsignedIntType(s, upper string, i int) (string, int, bool) {
+	n := len(s)
+	for _, pair := range [][2]string{
+		{"BIGINT", "BIGINT"},
+		{"INTEGER", "BIGINT"},
+		{"INT", "BIGINT"},
+		{"SMALLINT", "INTEGER"},
+		{"TINYINT", "SMALLINT"},
+	} {
+		if !matchKeywordAt(upper, i, pair[0]) {
+			continue
+		}
+		j := i + len(pair[0])
+		wsStart := j
+		for j < n && isSQLSpace(s[j]) {
+			j++
+		}
+		if j > wsStart && matchKeywordAt(upper, j, "UNSIGNED") {
+			return pair[1], j + len("UNSIGNED"), true
+		}
+	}
+	return "", 0, false
+}
+
+func matchCharsetOrTableOption(s, upper string, i int, b *strings.Builder) (int, bool) {
+	n := len(s)
+	if matchKeywordAt(upper, i, "CHARACTER") {
+		j := i + len("CHARACTER")
+		ws1 := j
+		for j < n && isSQLSpace(s[j]) {
+			j++
+		}
+		if j > ws1 && matchKeywordAt(upper, j, "SET") {
+			j += len("SET")
+			ws2 := j
+			for j < n && isSQLSpace(s[j]) {
+				j++
+			}
+			if j > ws2 && j < n && isIdentByte(s[j]) {
+				for j < n && isIdentByte(s[j]) {
+					j++
+				}
+				trimTrailingSingleSpace(b, s, j, false)
+				return j, true
+			}
+		}
+	}
+	for _, kw := range []string{"CHARSET", "COLLATE", "ENGINE"} {
+		if !matchKeywordAt(upper, i, kw) {
+			continue
+		}
+		j := i + len(kw)
+		for j < n && (isSQLSpace(s[j]) || s[j] == '=') {
+			j++
+		}
+		if j < n && isIdentByte(s[j]) {
+			for j < n && isIdentByte(s[j]) {
+				j++
+			}
+			trimTrailingSingleSpace(b, s, j, true)
+			return j, true
+		}
+	}
+	return 0, false
+}
+
+func trimTrailingSingleSpace(b *strings.Builder, s string, nextIdx int, allowSemi bool) {
+	cur := b.String()
+	if len(cur) == 0 || (cur[len(cur)-1] != ' ' && cur[len(cur)-1] != '\t') {
+		return
+	}
+	if nextIdx < len(s) && !isSQLSpace(s[nextIdx]) && s[nextIdx] != ',' && s[nextIdx] != ')' && (!allowSemi || s[nextIdx] != ';') {
+		return
+	}
+	b.Reset()
+	b.WriteString(cur[:len(cur)-1])
 }
 
 func rewriteDropTemporaryTable(s string) string {
@@ -1991,37 +1943,47 @@ func rewriteDropTemporaryTable(s string) string {
 			i = end
 			continue
 		}
-		if matchKeywordAt(upper, i, "DROP") {
-			j := i + len("DROP")
-			ws1 := j
-			for j < n && isSQLSpace(s[j]) {
-				j++
-			}
-			if j > ws1 {
-				tempKw := ""
-				if matchKeywordAt(upper, j, "TEMPORARY") {
-					tempKw = "TEMPORARY"
-				} else if matchKeywordAt(upper, j, "TEMP") {
-					tempKw = "TEMP"
-				}
-				if tempKw != "" {
-					k := j + len(tempKw)
-					ws2 := k
-					for k < n && isSQLSpace(s[k]) {
-						k++
-					}
-					if k > ws2 && matchKeywordAt(upper, k, "TABLE") {
-						b.WriteString("DROP TABLE")
-						i = k + len("TABLE")
-						continue
-					}
-				}
-			}
+		if endIdx, ok := matchDropTempTableEnd(s, upper, i); ok {
+			b.WriteString("DROP TABLE")
+			i = endIdx
+			continue
 		}
 		b.WriteByte(c)
 		i++
 	}
 	return b.String()
+}
+
+func matchDropTempTableEnd(s, upper string, i int) (int, bool) {
+	if !matchKeywordAt(upper, i, "DROP") {
+		return 0, false
+	}
+	n := len(s)
+	j := i + len("DROP")
+	ws1 := j
+	for j < n && isSQLSpace(s[j]) {
+		j++
+	}
+	if j == ws1 {
+		return 0, false
+	}
+	tempKw := ""
+	if matchKeywordAt(upper, j, "TEMPORARY") {
+		tempKw = "TEMPORARY"
+	} else if matchKeywordAt(upper, j, "TEMP") {
+		tempKw = "TEMP"
+	} else {
+		return 0, false
+	}
+	k := j + len(tempKw)
+	ws2 := k
+	for k < n && isSQLSpace(s[k]) {
+		k++
+	}
+	if k == ws2 || !matchKeywordAt(upper, k, "TABLE") {
+		return 0, false
+	}
+	return k + len("TABLE"), true
 }
 
 func rewriteTempTableSchemaPrefix(s string) string {
@@ -2105,21 +2067,13 @@ func stripFromDual(s string) string {
 }
 
 func rewriteOnDuplicateKeyUpdate(s string) string {
-	upper := strings.ToUpper(s)
 	idxOn := hasTopLevelKeyword(s, "ON", "DUPLICATE")
 	if idxOn == -1 {
 		return s
 	}
-	// Advance past ON DUPLICATE KEY UPDATE
-	j := idxOn
-	for _, kw := range []string{"ON", "DUPLICATE", "KEY", "UPDATE"} {
-		for j < len(s) && isSQLSpace(s[j]) {
-			j++
-		}
-		if !matchKeywordAt(upper, j, kw) {
-			return s
-		}
-		j += len(kw)
+	j, ok := advancePastOnDuplicateKeyUpdate(s, idxOn)
+	if !ok {
+		return s
 	}
 	updateClause := strings.TrimSpace(s[j:])
 	hasSemi := strings.HasSuffix(updateClause, ";")
@@ -2127,46 +2081,81 @@ func rewriteOnDuplicateKeyUpdate(s string) string {
 	prefix := strings.TrimRight(s[:idxOn], " \t\r\n")
 
 	assignments := splitTopLevelArgs(updateClause)
-	// Check if single assignment is a self-assignment no-op (e.g. col = col or col = inserted_val)
-	if len(assignments) == 1 {
-		parts := strings.SplitN(assignments[0], "=", 2)
-		if len(parts) == 2 {
-			lhs := strings.Trim(strings.TrimSpace(parts[0]), "`\"")
-			rhs := strings.Trim(strings.TrimSpace(parts[1]), "`\"")
-			if strings.EqualFold(lhs, rhs) || isOnDupSameAsInsertedValue(prefix, lhs, rhs) {
-				if hasSemi {
-					return prefix + " ON CONFLICT DO NOTHING;"
-				}
-				return prefix + " ON CONFLICT DO NOTHING"
-			}
+	if isNoOpOnDupAssignment(prefix, assignments) {
+		if hasSemi {
+			return prefix + " ON CONFLICT DO NOTHING;"
 		}
+		return prefix + " ON CONFLICT DO NOTHING"
 	}
 
-	// Extract target baseTable and insertCols from prefix
 	baseTable, insertCols := extractInsertTableAndCols(prefix)
+	pgAssigns, updatedSet := convertOnDupAssignmentsToPG(assignments, baseTable, insertCols)
+	conflictCols := computeOnDupConflictCols(insertCols, updatedSet)
+
+	suffix := fmt.Sprintf(" ON CONFLICT DO UPDATE SET %s", strings.Join(pgAssigns, ", "))
+	if len(conflictCols) > 0 {
+		suffix = fmt.Sprintf(" ON CONFLICT (%s) DO UPDATE SET %s", strings.Join(conflictCols, ", "), strings.Join(pgAssigns, ", "))
+	}
+	if hasSemi {
+		suffix += ";"
+	}
+	return prefix + suffix
+}
+
+func advancePastOnDuplicateKeyUpdate(s string, idxOn int) (int, bool) {
+	upper := strings.ToUpper(s)
+	j := idxOn
+	for _, kw := range []string{"ON", "DUPLICATE", "KEY", "UPDATE"} {
+		for j < len(s) && isSQLSpace(s[j]) {
+			j++
+		}
+		if !matchKeywordAt(upper, j, kw) {
+			return 0, false
+		}
+		j += len(kw)
+	}
+	return j, true
+}
+
+func isNoOpOnDupAssignment(prefix string, assignments []string) bool {
+	if len(assignments) != 1 {
+		return false
+	}
+	parts := strings.SplitN(assignments[0], "=", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	lhs := strings.Trim(strings.TrimSpace(parts[0]), "`\"")
+	rhs := strings.Trim(strings.TrimSpace(parts[1]), "`\"")
+	return strings.EqualFold(lhs, rhs) || isOnDupSameAsInsertedValue(prefix, lhs, rhs)
+}
+
+func convertOnDupAssignmentsToPG(assignments []string, baseTable string, insertCols []string) ([]string, map[string]bool) {
 	insertColMap := make(map[string]string, len(insertCols))
 	for _, ic := range insertCols {
 		insertColMap[strings.ToLower(ic)] = ic
 	}
-
 	updatedSet := make(map[string]bool, len(assignments))
-	var pgAssigns []string
+	pgAssigns := make([]string, 0, len(assignments))
 	for _, a := range assignments {
 		withExcluded := rewriteValuesFuncToExcluded(a)
 		parts := strings.SplitN(withExcluded, "=", 2)
-		if len(parts) == 2 {
-			lhsCol := strings.Trim(strings.TrimSpace(parts[0]), "`\"")
-			updatedSet[strings.ToLower(lhsCol)] = true
-			rhsExpr := strings.TrimSpace(parts[1])
-			if baseTable != "" && len(insertColMap) > 0 {
-				rhsExpr = qualifyUnqualifiedCols(rhsExpr, baseTable, insertColMap)
-			}
-			pgAssigns = append(pgAssigns, fmt.Sprintf("%s = %s", strings.TrimSpace(parts[0]), rhsExpr))
-		} else {
+		if len(parts) != 2 {
 			pgAssigns = append(pgAssigns, withExcluded)
+			continue
 		}
+		lhsCol := strings.Trim(strings.TrimSpace(parts[0]), "`\"")
+		updatedSet[strings.ToLower(lhsCol)] = true
+		rhsExpr := strings.TrimSpace(parts[1])
+		if baseTable != "" && len(insertColMap) > 0 {
+			rhsExpr = qualifyUnqualifiedCols(rhsExpr, baseTable, insertColMap)
+		}
+		pgAssigns = append(pgAssigns, fmt.Sprintf("%s = %s", strings.TrimSpace(parts[0]), rhsExpr))
 	}
+	return pgAssigns, updatedSet
+}
 
+func computeOnDupConflictCols(insertCols []string, updatedSet map[string]bool) []string {
 	var conflictCols []string
 	for _, ic := range insertCols {
 		if !updatedSet[strings.ToLower(ic)] {
@@ -2174,19 +2163,9 @@ func rewriteOnDuplicateKeyUpdate(s string) string {
 		}
 	}
 	if len(conflictCols) == 0 && len(insertCols) > 0 {
-		conflictCols = []string{insertCols[0]}
+		return []string{insertCols[0]}
 	}
-
-	var suffix string
-	if len(conflictCols) > 0 {
-		suffix = fmt.Sprintf(" ON CONFLICT (%s) DO UPDATE SET %s", strings.Join(conflictCols, ", "), strings.Join(pgAssigns, ", "))
-	} else {
-		suffix = fmt.Sprintf(" ON CONFLICT DO UPDATE SET %s", strings.Join(pgAssigns, ", "))
-	}
-	if hasSemi {
-		suffix += ";"
-	}
-	return prefix + suffix
+	return conflictCols
 }
 
 func extractInsertTableAndCols(insertPrefix string) (string, []string) {
@@ -2392,6 +2371,3 @@ func rewriteValuesFuncToExcluded(s string) string {
 	}
 	return b.String()
 }
-
-
-

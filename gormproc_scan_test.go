@@ -84,4 +84,3 @@ func TestFieldByIndexAllocAndEmbeddedShadowing(t *testing.T) {
 		t.Fatalf("expected out.Embedded.EmbeddedID == 77, got %+v", out.Embedded)
 	}
 }
-

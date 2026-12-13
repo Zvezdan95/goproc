@@ -1,5 +1,5 @@
 CREATE OR REPLACE FUNCTION
-transferfunds_c34c0560(p_fromID BIGINT, p_toID BIGINT, p_amount NUMERIC)
+transferfunds_ebf51bb9(p_fromID BIGINT, p_toID BIGINT, p_amount NUMERIC)
 RETURNS TABLE(result BOOLEAN)
 LANGUAGE plpgsql AS $$
 #variable_conflict use_column
@@ -15,6 +15,6 @@ BEGIN
 	UPDATE accounts SET balance = balance - p_amount WHERE id = p_fromID;
 	UPDATE accounts SET balance = balance + p_amount WHERE id = p_toID;
 	v_success := TRUE;
-	RETURN QUERY SELECT v_success AS result;
+	RETURN QUERY SELECT (v_success)::BOOLEAN AS result;
 END;
 $$;

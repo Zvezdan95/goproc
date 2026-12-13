@@ -2532,10 +2532,3 @@ func (s *ErrCheckSvc) CheckUserFlags(ctx context.Context, userID uint64) error {
 		t.Errorf("Postgres output missing expected SELECT INTO statements.\nGot:\n%s", pgSQL)
 	}
 }
-
-
-
-
-
-
-

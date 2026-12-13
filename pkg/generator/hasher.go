@@ -15,7 +15,7 @@ func GenerateHash(proc *parser.Procedure, pgSQL, mysqlSQL string) string {
 	// In a full implementation, we'd hash the exact parameter types and names too.
 	h.Write([]byte(pgSQL))
 	h.Write([]byte(mysqlSQL))
-	
+
 	fullHash := hex.EncodeToString(h.Sum(nil))
 	return fullHash[:8]
 }

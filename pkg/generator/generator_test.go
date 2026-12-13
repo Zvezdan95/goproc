@@ -229,3 +229,96 @@ func NoCtxProc(id int64) error { return nil }
 		t.Fatalf("expected error for unsupported dialect")
 	}
 }
+
+func TestGenerateMultiReturnHybridSchemaAndInOut(t *testing.T) {
+	code := `package test
+import "context"
+type User struct { ID int64 }
+type Order struct { ID int64 }
+func ModeAProc(ctx context.Context, id int64) (User, int64, error) { return User{}, 0, nil }
+func ModeBProc(ctx context.Context, id int64) ([]User, []Order, error) { return nil, nil, nil }
+func InOutProc(ctx context.Context, id int64, countOut *int64, readOnlyNote *string) error {
+	*countOut = id + 1
+	_ = readOnlyNote
+	return nil
+}
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "test.go", code, 0)
+	if err != nil {
+		t.Fatalf("ParseFile failed: %v", err)
+	}
+
+	var fnModeA, fnModeB, fnInOut *ast.FuncDecl
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			switch fn.Name.Name {
+			case "ModeAProc":
+				fnModeA = fn
+			case "ModeBProc":
+				fnModeB = fn
+			case "InOutProc":
+				fnInOut = fn
+			}
+		}
+	}
+
+	src, err := GenerateCode("github.com/Zvezdan95/goproc/example/procedures", []GeneratedProc{
+		{
+			Proc: &coreParser.Procedure{
+				Name:          "ModeAProc",
+				Schema:        "billing",
+				CustomSQLName: "FetchAccountPair",
+				Func:          fnModeA,
+				Pkg:           &packages.Package{Fset: fset},
+			},
+			Hash:     "1111aaaa",
+			PgSQL:    "SELECT 1;",
+			MySQLSQL: "SELECT 1;",
+		},
+		{
+			Proc: &coreParser.Procedure{
+				Name: "ModeBProc",
+				Func: fnModeB,
+				Pkg:  &packages.Package{Fset: fset},
+			},
+			Hash:     "2222bbbb",
+			PgSQL:    "SELECT 1;",
+			MySQLSQL: "SELECT 1;",
+		},
+		{
+			Proc: &coreParser.Procedure{
+				Name: "InOutProc",
+				Func: fnInOut,
+				Pkg:  &packages.Package{Fset: fset},
+			},
+			Hash:     "3333cccc",
+			PgSQL:    "SELECT 1;",
+			MySQLSQL: "SELECT 1;",
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateCode failed: %v", err)
+	}
+
+	s := string(src)
+	mustContain := []string{
+		// Mode A + Schema + CustomSQLName:
+		`gormproc.ScanMultiRow(p.db.WithContext(ctx).Raw("SELECT * FROM billing.fetchaccountpair_1111aaaa(?)", id), &result1, &result2)`,
+		`p.db.WithContext(ctx).Raw("CALL billing.fetchaccountpair_1111aaaa(?)", id).Rows()`,
+		`//go:embed billing_fetchaccountpair_1111aaaa.postgres.sql`,
+		`//go:embed billing_fetchaccountpair_1111aaaa.mysql.sql`,
+		`Schema:      "billing",`,
+		`BaseName:    "fetchaccountpair",`,
+		`FullName:    "billing.fetchaccountpair_1111aaaa",`,
+		// Mode B (JSONB envelope):
+		`gormproc.ScanMultiJSON(p.db.WithContext(ctx).Raw("SELECT modebproc_2222bbbb(?)", id), &result1, &result2)`,
+		// Top-level INOUT pointer param (index 1 is countOut; index 2 readOnlyNote is NOT mutated!):
+		`gormproc.CallInOut(p.db.WithContext(ctx), "inoutproc_3333cccc", []any{id, countOut, readOnlyNote}, []int{1})`,
+	}
+	for _, want := range mustContain {
+		if !strings.Contains(s, want) {
+			t.Errorf("generated code missing %q.\nFull code:\n%s", want, s)
+		}
+	}
+}

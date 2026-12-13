@@ -114,3 +114,57 @@ func TestCLIDialectAndOutPkgDerivation(t *testing.T) {
 		t.Errorf("expected generated .mysql.sql files in %s", outDir)
 	}
 }
+
+func TestCLISchemaFlagAndAnnotationOverride(t *testing.T) {
+	// Invalid -schema rejected
+	var errOut bytes.Buffer
+	if err := run([]string{"-schema", "123-invalid"}, &errOut); err == nil || !strings.Contains(err.Error(), "invalid -schema") {
+		t.Fatalf("expected invalid -schema error, got: %v", err)
+	}
+
+	// Create temporary Go procedure source inside workspace temp or test against example/procedures with -schema
+	outDir := filepath.Join(t.TempDir(), "schemagen")
+	outFile := filepath.Join(outDir, "procedures.go")
+	var out bytes.Buffer
+	err := run([]string{
+		"-dir", "../../example/procedures",
+		"-out", outFile,
+		"-schema", "billing",
+	}, &out)
+	if err != nil {
+		t.Fatalf("run(-schema billing) failed: %v", err)
+	}
+
+	data, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatalf("read generated file: %v", err)
+	}
+	code := string(data)
+	if !strings.Contains(code, `Schema:      "billing",`) {
+		t.Errorf("expected Schema: \"billing\" in RegisteredProcedures, got:\n%s", code[:min(len(code), 800)])
+	}
+	if !strings.Contains(code, "//go:embed billing_") {
+		t.Errorf("expected //go:embed billing_<name>_<hash> in generated file")
+	}
+
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundPrefixedSQL := false
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "billing_") && strings.HasSuffix(e.Name(), ".postgres.sql") {
+			foundPrefixedSQL = true
+			sqlBytes, err := os.ReadFile(filepath.Join(outDir, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(sqlBytes), "billing.") {
+				t.Errorf("expected schema-qualified billing.<proc> in %s:\n%s", e.Name(), string(sqlBytes))
+			}
+		}
+	}
+	if !foundPrefixedSQL {
+		t.Errorf("expected billing_*.postgres.sql files in %s", outDir)
+	}
+}

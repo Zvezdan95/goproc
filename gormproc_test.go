@@ -152,4 +152,3 @@ func TestJSONMergePreserve(t *testing.T) {
 		t.Errorf("Expected [1,2,3,4], got %s", got)
 	}
 }
-

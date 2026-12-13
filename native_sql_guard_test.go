@@ -17,11 +17,16 @@ import (
 func TestOnlyNativeSQLFunctionsInGormproc(t *testing.T) {
 	allowedExportedFuncs := map[string]bool{
 		// Core runtime & migration API
-		"AutoMigrate": true,
-		"Scan":        true,
-		"ScanRows":    true,
-		"SelectInto":  true,
-		"SignalError": true,
+		"AutoMigrate":                true,
+		"PruneProcedures":            true,
+		"PruneProceduresWithOptions": true,
+		"Scan":                       true,
+		"ScanRows":                   true,
+		"ScanMultiRow":               true,
+		"ScanMultiJSON":              true,
+		"CallInOut":                  true,
+		"SelectInto":                 true,
+		"SignalError":                true,
 
 		// Native SQL session / sequence functions
 		"LastInsertID": true,
@@ -109,29 +114,37 @@ func TestOnlyNativeSQLFunctionsInGormproc(t *testing.T) {
 		"SHA2":          true,
 	}
 
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "gormproc.go", nil, 0)
-	if err != nil {
-		t.Fatalf("failed to parse gormproc.go: %v", err)
+	rootFiles := listNonTestGoFiles(t, ".")
+	if len(rootFiles) == 0 {
+		t.Fatalf("expected non-test .go files in root directory")
 	}
 
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || !fn.Name.IsExported() {
-			continue
+	fset := token.NewFileSet()
+	for _, filename := range rootFiles {
+		file, err := parser.ParseFile(fset, filename, nil, 0)
+		if err != nil {
+			t.Fatalf("failed to parse %s: %v", filename, err)
 		}
-		if !allowedExportedFuncs[fn.Name.Name] {
-			t.Errorf("gormproc.go exports non-allowlisted function %q; only native MySQL/PostgreSQL built-ins and core runtime APIs belong in gormproc (declare app-specific UDFs using //gorm:func or //gorm:proc in the consumer repo)", fn.Name.Name)
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !fn.Name.IsExported() {
+				continue
+			}
+			if !allowedExportedFuncs[fn.Name.Name] {
+				t.Errorf("%s exports non-allowlisted function %q; only native MySQL/PostgreSQL built-ins and core runtime APIs belong in gormproc (declare app-specific UDFs using //gorm:func or //gorm:proc in the consumer repo)", filename, fn.Name.Name)
+			}
 		}
 	}
 
 	// Ensure no transpiler gormproc.* built-in mapping emits a schema-qualified custom SQL call
-	// like "myschema.MyUDF(" in pkg/transpiler/{mysql,postgres}.go.
+	// like "myschema.MyUDF(" in pkg/transpiler/*.go.
 	schemaCallRe := regexp.MustCompile(`"[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_]*\(`)
-	for _, relPath := range []string{
-		filepath.Join("pkg", "transpiler", "mysql.go"),
-		filepath.Join("pkg", "transpiler", "postgres.go"),
-	} {
+	transpilerDir := filepath.Join("pkg", "transpiler")
+	transpilerFiles := listNonTestGoFiles(t, transpilerDir)
+	if len(transpilerFiles) == 0 {
+		t.Fatalf("expected non-test .go files in %s", transpilerDir)
+	}
+	for _, relPath := range transpilerFiles {
 		data, err := os.ReadFile(relPath)
 		if err != nil {
 			t.Fatalf("failed to read %s: %v", relPath, err)
@@ -146,4 +159,24 @@ func TestOnlyNativeSQLFunctionsInGormproc(t *testing.T) {
 			}
 		}
 	}
+}
+
+func listNonTestGoFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("failed to read directory %s: %v", dir, err)
+	}
+	var files []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		files = append(files, filepath.Join(dir, name))
+	}
+	return files
 }

@@ -18,6 +18,8 @@ type CallGraphAnalyzer struct {
 	ResultType    string
 }
 
+// AnalyzeCallGraph inspects a procedure's effective AST to extract its parameters,
+// return shape, transaction usage, and locally declared variable names.
 func AnalyzeCallGraph(proc *parser.Procedure) (*CallGraphAnalyzer, error) {
 	analyzer := &CallGraphAnalyzer{
 		Proc: proc,
@@ -60,34 +62,48 @@ func AnalyzeCallGraph(proc *parser.Procedure) (*CallGraphAnalyzer, error) {
 	ast.Inspect(fn, func(n ast.Node) bool {
 		switch node := n.(type) {
 		case *ast.CallExpr:
-			if sel, ok := node.Fun.(*ast.SelectorExpr); ok {
-				if sel.Sel.Name == "Transaction" {
-					analyzer.HasTxBlock = true
-				}
+			if sel, ok := node.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Transaction" {
+				analyzer.HasTxBlock = true
 			}
 		case *ast.GenDecl:
-			if node.Tok.String() == "var" {
-				for _, spec := range node.Specs {
-					if vs, ok := spec.(*ast.ValueSpec); ok {
-						for _, name := range vs.Names {
-							analyzer.LocalVars = append(analyzer.LocalVars, name.Name)
-						}
-					}
-				}
-			}
+			analyzer.LocalVars = append(analyzer.LocalVars, collectGenDeclVars(node)...)
 		case *ast.AssignStmt:
-			if node.Tok.String() == ":=" {
-				for _, lhs := range node.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok {
-						if id.Name != "_" && id.Name != "err" && id.Name != "res" && id.Name != "ctx" {
-							analyzer.LocalVars = append(analyzer.LocalVars, id.Name)
-						}
-					}
-				}
-			}
+			analyzer.LocalVars = append(analyzer.LocalVars, collectDefineVars(node)...)
 		}
 		return true
 	})
 
 	return analyzer, nil
+}
+
+func collectGenDeclVars(decl *ast.GenDecl) []string {
+	if decl.Tok.String() != "var" {
+		return nil
+	}
+	var vars []string
+	for _, spec := range decl.Specs {
+		vs, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		for _, name := range vs.Names {
+			vars = append(vars, name.Name)
+		}
+	}
+	return vars
+}
+
+func collectDefineVars(assign *ast.AssignStmt) []string {
+	if assign.Tok.String() != ":=" {
+		return nil
+	}
+	var vars []string
+	for _, lhs := range assign.Lhs {
+		id, ok := lhs.(*ast.Ident)
+		if !ok || id.Name == "_" || id.Name == "err" || id.Name == "res" || id.Name == "ctx" {
+			continue
+		}
+		vars = append(vars, id.Name)
+	}
+	return vars
 }

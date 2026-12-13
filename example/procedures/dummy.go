@@ -31,7 +31,7 @@ func (s *DummyService) ComplexFormatTest(ctx context.Context, action int64, data
 				}
 			}
 		}
-		
+
 		return nil
 	})
 }

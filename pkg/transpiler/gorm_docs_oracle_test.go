@@ -1017,7 +1017,8 @@ func (s *Svc) UnscopedSoftDelete(ctx context.Context) ([]User, error) {
 			"v_result_RowsAffected BIGINT := 0;",
 			"GET DIAGNOSTICS v_result_RowsAffected = ROW_COUNT;",
 			"IF v_result_RowsAffected = 0 THEN",
-			"RETURN QUERY SELECT v_result_RowsAffected AS result;",
+			"RETURN QUERY SELECT (0)::BIGINT AS result;",
+			"RETURN QUERY SELECT (v_result_RowsAffected)::BIGINT AS result;",
 		} {
 			if !strings.Contains(pgSQL, want) {
 				t.Errorf("Postgres RowsAffected missing %q.\nGot:\n%s", want, pgSQL)
@@ -1130,7 +1131,7 @@ func (s *Svc) UnscopedSoftDelete(ctx context.Context) ([]User, error) {
 			"SELECT amount INTO v_bonus FROM bonuses WHERE dt = v_dt;",
 			"v_grandTotal := v_grandTotal + v_total + v_bonus;",
 			"END LOOP;",
-			"RETURN QUERY SELECT v_grandTotal AS result;",
+			"RETURN QUERY SELECT (v_grandTotal)::NUMERIC AS result;",
 		} {
 			if !strings.Contains(pgSQL, want) {
 				t.Errorf("Postgres Rows cursor missing %q.\nGot:\n%s", want, pgSQL)

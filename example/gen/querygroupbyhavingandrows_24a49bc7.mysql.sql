@@ -1,4 +1,4 @@
-CREATE PROCEDURE querygroupbyhavingandrows_3abe95b6()
+CREATE PROCEDURE querygroupbyhavingandrows_24a49bc7()
 BEGIN
 	DECLARE v_grandTotal DOUBLE DEFAULT 0; /* Rows() cursor iteration with Group + Having + defer rows.Close() */
 	DECLARE v_dt TEXT DEFAULT '';

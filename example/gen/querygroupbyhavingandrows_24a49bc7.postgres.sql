@@ -1,5 +1,5 @@
 CREATE OR REPLACE FUNCTION
-querygroupbyhavingandrows_3abe95b6()
+querygroupbyhavingandrows_24a49bc7()
 RETURNS TABLE(result NUMERIC)
 LANGUAGE plpgsql AS $$
 #variable_conflict use_column
@@ -29,6 +29,6 @@ BEGIN
 		v_total := v_rec_rows.total;
 		v_grandTotal := v_grandTotal + v_total;
 	END LOOP;
-	RETURN QUERY SELECT v_grandTotal AS result;
+	RETURN QUERY SELECT (v_grandTotal)::NUMERIC AS result;
 END;
 $$;

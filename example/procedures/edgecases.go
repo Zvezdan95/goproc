@@ -73,7 +73,7 @@ func (b *BillingService) GetOptionalData(ctx context.Context, userID int64, defa
 		if defaultNote == nil {
 			return tx.Raw("SELECT notes FROM user_data WHERE id = ?", userID).Scan(&res).Error
 		}
-		
+
 		res.Notes = defaultNote
 		return nil
 	})
