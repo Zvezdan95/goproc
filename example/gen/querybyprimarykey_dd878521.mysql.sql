@@ -1,4 +1,4 @@
-CREATE PROCEDURE querybyprimarykey_d35078b1(IN p_uuid TEXT)
+CREATE PROCEDURE querybyprimarykey_dd878521(IN p_uuid TEXT)
 BEGIN
 	DECLARE v_u1_ID BIGINT DEFAULT 0;
 	DECLARE v_u1_Name TEXT DEFAULT '';

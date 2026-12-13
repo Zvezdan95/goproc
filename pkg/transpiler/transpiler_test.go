@@ -43,7 +43,7 @@ func TestTranspilers(t *testing.T) {
 	if !strings.Contains(pgBilling, "RAISE EXCEPTION 'amount must be greater than zero'") {
 		t.Errorf("Postgres RAISE EXCEPTION missing. Got:\n%s", pgBilling)
 	}
-	if !strings.Contains(pgBilling, "SELECT id, total FROM invoices WHERE user_id = p_userID") {
+	if !strings.Contains(pgBilling, "SELECT id::BIGINT, total::NUMERIC FROM invoices WHERE user_id = p_userID") {
 		t.Errorf("Postgres query missing. Got:\n%s", pgBilling)
 	}
 
@@ -2171,7 +2171,7 @@ func (s *BuilderSvc) ListItemsWithRawScan(ctx context.Context, itemID uint32) ([
 	}
 	for _, want := range []string{
 		`RETURNS TABLE(extId TEXT, itemId BIGINT)`,
-		`RETURN QUERY SELECT extId, itemId FROM tmp_Batch_Items_Add WHERE itemId = p_itemID ORDER BY itemId ASC;`,
+		`RETURN QUERY SELECT extId::TEXT, itemId::BIGINT FROM tmp_Batch_Items_Add WHERE itemId = p_itemID ORDER BY itemId ASC;`,
 	} {
 		if !strings.Contains(pgListB, want) {
 			t.Errorf("Postgres ListItemsWithBuilder missing %q.\nGot:\n%s", want, pgListB)
@@ -2197,7 +2197,7 @@ func (s *BuilderSvc) ListItemsWithRawScan(ctx context.Context, itemID uint32) ([
 	if err != nil {
 		t.Fatalf("ToPostgres(ListItemsWithRawScan) failed: %v", err)
 	}
-	if !strings.Contains(pgListR, `RETURN QUERY SELECT extId, itemId FROM tmp_Batch_Items_Add WHERE itemId = p_itemID;`) {
+	if !strings.Contains(pgListR, `RETURN QUERY SELECT extId::TEXT, itemId::BIGINT FROM tmp_Batch_Items_Add WHERE itemId = p_itemID;`) {
 		t.Errorf("Postgres ListItemsWithRawScan mismatch.\nGot:\n%s", pgListR)
 	}
 }
@@ -2407,7 +2407,7 @@ func (s *EdgeBuilderSvc) EarlyReturnSlice(ctx context.Context, itemID uint32) ([
 	if strings.Contains(pgEarly, "v_items") {
 		t.Errorf("Postgres EarlyReturnSlice must never reference undeclared v_items.\nGot:\n%s", pgEarly)
 	}
-	if !strings.Contains(pgEarly, "RETURN;") || !strings.Contains(pgEarly, "RETURN QUERY SELECT extId, itemId FROM tmp_Batch_Items_Add WHERE itemId = p_itemID;") {
+	if !strings.Contains(pgEarly, "RETURN;") || !strings.Contains(pgEarly, "RETURN QUERY SELECT extId::TEXT, itemId::BIGINT FROM tmp_Batch_Items_Add WHERE itemId = p_itemID;") {
 		t.Errorf("Postgres EarlyReturnSlice mismatch.\nGot:\n%s", pgEarly)
 	}
 }

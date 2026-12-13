@@ -95,6 +95,44 @@ func deleteRegistryRow(db *gorm.DB, fullName, dialect string) error {
 	return nil
 }
 
+func execUnpreparedDDL(db *gorm.DB, query string) error {
+	if db == nil {
+		return errors.New("gormproc: nil *gorm.DB")
+	}
+	if db.Statement == nil || db.Statement.ConnPool == nil {
+		return db.Exec(query).Error
+	}
+	cp := db.Statement.ConnPool
+	unwrapped := false
+	for cp != nil {
+		switch w := cp.(type) {
+		case *gorm.PreparedStmtDB:
+			if w == nil {
+				return db.Exec(query).Error
+			}
+			cp = w.ConnPool
+			unwrapped = true
+		case *gorm.PreparedStmtTX:
+			if w == nil {
+				return db.Exec(query).Error
+			}
+			cp = w.Tx
+			unwrapped = true
+		default:
+			if !unwrapped {
+				return db.Exec(query).Error
+			}
+			ctx := db.Statement.Context
+			if ctx == nil {
+				ctx = context.Background()
+			}
+			_, err := cp.ExecContext(ctx, query)
+			return err
+		}
+	}
+	return db.Exec(query).Error
+}
+
 type mysqlDialectStrategy struct{}
 
 func (mysqlDialectStrategy) createRegistryTableSQL() string { return defaultRegistryTableSQL }
@@ -104,16 +142,16 @@ func (mysqlDialectStrategy) migrateProcedure(db *gorm.DB, proc ProcedureMeta) er
 	if proc.MySQLSQL == "" {
 		return fmt.Errorf("missing SQL statement for dialect mysql in procedure %s", proc.BaseName)
 	}
-	// MySQL DDL causes an implicit commit, so execute outside an explicit transaction.
-	_ = db.Exec(fmt.Sprintf("DROP PROCEDURE IF EXISTS %s", proc.FullName))
-	if err := db.Exec(proc.MySQLSQL).Error; err != nil {
+	// MySQL DDL causes an implicit commit and is unsupported over prepared-statement protocol (Error 1295).
+	_ = execUnpreparedDDL(db, fmt.Sprintf("DROP PROCEDURE IF EXISTS %s", proc.FullName))
+	if err := execUnpreparedDDL(db, proc.MySQLSQL); err != nil {
 		return fmt.Errorf("failed to execute CREATE PROCEDURE for %s: %w", proc.FullName, err)
 	}
 	return insertRegistryRow(db, proc, "mysql")
 }
 
 func (mysqlDialectStrategy) pruneProcedure(db *gorm.DB, fullName string) error {
-	if err := db.Exec(fmt.Sprintf("DROP PROCEDURE IF EXISTS %s", fullName)).Error; err != nil {
+	if err := execUnpreparedDDL(db, fmt.Sprintf("DROP PROCEDURE IF EXISTS %s", fullName)); err != nil {
 		return fmt.Errorf("failed to drop procedure %s: %w", fullName, err)
 	}
 	return deleteRegistryRow(db, fullName, "mysql")
@@ -241,7 +279,7 @@ func AutoMigrate(db *gorm.DB, procs ...ProcedureMeta) error {
 	if strategy != nil {
 		createTableSQL = strategy.createRegistryTableSQL()
 	}
-	if err := db.Exec(createTableSQL).Error; err != nil {
+	if err := execUnpreparedDDL(db, createTableSQL); err != nil {
 		return fmt.Errorf("failed to create procedure registry table: %w", err)
 	}
 

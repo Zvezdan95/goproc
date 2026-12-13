@@ -1,4 +1,4 @@
-CREATE PROCEDURE writetraditionalandonconflict_559089a2(IN p_name TEXT, IN p_age TINYINT)
+CREATE PROCEDURE writetraditionalandonconflict_65685308(IN p_name TEXT, IN p_age TINYINT)
 BEGIN
 	DECLARE v_user_Name TEXT DEFAULT '';
 	DECLARE v_user_Age TINYINT DEFAULT 0;
@@ -20,7 +20,7 @@ BEGIN
 	INSERT INTO companies (name, alive) VALUES ("Northwind", 1), ("Contoso", 1);
 	-- Upsert via clause.OnConflict (DoNothing, AssignmentColumns, and Assignments with gorm.Expr)
 	INSERT IGNORE INTO languages (code, name) VALUES ("EN", "English");
-	INSERT INTO users (name, age, role, company_id, updated_at, deleted_at, id) VALUES (p_name, p_age, "member", 1, NOW(3), NULL, v_user_ID) ON DUPLICATE KEY UPDATE age = age + 1, role = "verified";
+	INSERT INTO users (name, age, role, company_id, updated_at, deleted_at, id) VALUES (p_name, p_age, "member", 1, NOW(3), NULL, v_user_ID) ON DUPLICATE KEY UPDATE age = users.age + 1, role = "verified";
 	-- Save (conditional INSERT vs full-record UPDATE based on user.ID)
 	SET v_user_Role = "senior";
 	IF v_user_ID = 0 THEN

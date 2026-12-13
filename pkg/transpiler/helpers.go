@@ -599,6 +599,7 @@ func normalizeQueryForPostgres(query string) string {
 	out = stripFromDual(out)
 	out = rewriteOnDuplicateKeyUpdate(out)
 	out = rewriteHavingCountAlias(out)
+	out = rewriteMySQLFieldToCase(out)
 	return out
 }
 
@@ -783,6 +784,34 @@ func matchSQLFuncCallArgs(s, upper string, i int, fn string) (args []string, end
 		return nil, 0, false
 	}
 	return splitTopLevelArgs(s[j+1 : closeIdx]), closeIdx + 1, true
+}
+
+func rewriteMySQLFieldToCase(s string) string {
+	var b strings.Builder
+	upper := strings.ToUpper(s)
+	n := len(s)
+	for i := 0; i < n; {
+		c := s[i]
+		if c == '\'' || c == '"' || c == '`' {
+			end := skipQuotedSpan(s, i)
+			b.WriteString(s[i:end])
+			i = end
+			continue
+		}
+		if args, endIdx, ok := matchSQLFuncCallArgs(s, upper, i, "FIELD"); ok && len(args) >= 2 {
+			b.WriteString("CASE ")
+			b.WriteString(strings.TrimSpace(args[0]))
+			for idx, val := range args[1:] {
+				b.WriteString(fmt.Sprintf(" WHEN %s THEN %d", strings.TrimSpace(val), idx+1))
+			}
+			b.WriteString(" ELSE 0 END")
+			i = endIdx
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
 }
 
 func rewriteJSONLength(s string) string {

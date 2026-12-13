@@ -1,4 +1,4 @@
-CREATE PROCEDURE queryscanexamples_db99df35()
+CREATE PROCEDURE queryscanexamples_4a507105()
 BEGIN
 	DECLARE v_single_Name TEXT DEFAULT '';
 	DECLARE v_single_Age INT DEFAULT 0;

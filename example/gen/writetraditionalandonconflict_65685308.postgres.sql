@@ -1,5 +1,5 @@
 CREATE OR REPLACE FUNCTION
-writetraditionalandonconflict_559089a2(p_name TEXT, p_age SMALLINT)
+writetraditionalandonconflict_65685308(p_name TEXT, p_age SMALLINT)
 RETURNS TABLE(result BIGINT)
 LANGUAGE plpgsql AS $$
 #variable_conflict use_column
@@ -24,7 +24,7 @@ BEGIN
 	INSERT INTO companies (name, alive) VALUES ('Northwind', TRUE), ('Contoso', TRUE);
 	-- Upsert via clause.OnConflict (DoNothing, AssignmentColumns, and Assignments with gorm.Expr)
 	INSERT INTO languages (code, name) VALUES ('EN', 'English') ON CONFLICT DO NOTHING;
-	INSERT INTO users (name, age, role, company_id, updated_at, deleted_at, id) VALUES (p_name, p_age, 'member', 1, NOW(), NULL, v_user_ID) ON CONFLICT (id) DO UPDATE SET age = age + 1, role = 'verified';
+	INSERT INTO users (name, age, role, company_id, updated_at, deleted_at, id) VALUES (p_name, p_age, 'member', 1, NOW(), NULL, v_user_ID) ON CONFLICT (id) DO UPDATE SET age = users.age + 1, role = 'verified';
 	-- Save (conditional INSERT vs full-record UPDATE based on user.ID)
 	v_user_Role := 'senior';
 	IF v_user_ID = 0 THEN

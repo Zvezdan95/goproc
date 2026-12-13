@@ -1,4 +1,4 @@
-CREATE PROCEDURE writegenericsgormg_5452471a(IN p_userID BIGINT, IN p_newName TEXT)
+CREATE PROCEDURE writegenericsgormg_bff5c171(IN p_userID BIGINT, IN p_newName TEXT)
 BEGIN
 	DECLARE v_ra1 BIGINT DEFAULT 0;
 	DECLARE v_ra2 BIGINT DEFAULT 0;
@@ -30,7 +30,7 @@ BEGIN
 	SET v_ra2 = ROW_COUNT();
 	UPDATE users SET deleted_at = NOW(3) WHERE id = 999993 AND deleted_at IS NULL;
 	SET v_ra3 = ROW_COUNT();
-	DELETE FROM users WHERE id = 999994;
+	DELETE FROM orders WHERE id = 999994;
 	SET v_ra4 = ROW_COUNT();
 	UPDATE orders SET amount = amount WHERE user_id = p_userID;
 	SELECT v_ra1 + v_ra2 + v_ra3 + v_ra4 AS result;

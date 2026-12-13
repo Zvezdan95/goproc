@@ -1,4 +1,4 @@
-CREATE PROCEDURE queryallobjects_c0a69f30()
+CREATE PROCEDURE queryallobjects_6467755b()
 BEGIN
 	DECLARE v_result_RowsAffected BIGINT DEFAULT 0;
 	-- 3. Retrieving all objects with Find(&users) + RowsAffected.

@@ -1,5 +1,5 @@
 CREATE OR REPLACE FUNCTION
-writegenericsgormg_5452471a(p_userID BIGINT, p_newName TEXT)
+writegenericsgormg_bff5c171(p_userID BIGINT, p_newName TEXT)
 RETURNS TABLE(result INTEGER)
 LANGUAGE plpgsql AS $$
 #variable_conflict use_column
@@ -34,7 +34,7 @@ BEGIN
 	GET DIAGNOSTICS v_ra2 = ROW_COUNT;
 	UPDATE users SET deleted_at = NOW() WHERE id = 999993 AND deleted_at IS NULL;
 	GET DIAGNOSTICS v_ra3 = ROW_COUNT;
-	DELETE FROM users WHERE id = 999994;
+	DELETE FROM orders WHERE id = 999994;
 	GET DIAGNOSTICS v_ra4 = ROW_COUNT;
 	UPDATE orders SET amount = amount WHERE user_id = p_userID;
 	RETURN QUERY SELECT (v_ra1 + v_ra2 + v_ra3 + v_ra4)::INTEGER AS result;

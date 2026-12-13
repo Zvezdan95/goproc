@@ -669,11 +669,13 @@ func (t *postgresTranspiler) emitSelectResultQuery(expr ast.Expr, pq *gormParsed
 			t.bodyBuf.WriteString(trimmedQuery + ";\n")
 		}
 	} else {
-		t.bodyBuf.WriteString("RETURN QUERY " + trimmedQuery + ";\n")
-		t.hasEmittedSelect = true
+		emitSQL := trimmedQuery
 		if len(pq.ResultCols) > 0 {
+			emitSQL = castPostgresReturnQuerySelect(trimmedQuery, pq.ResultCols)
 			t.emittedReturnQueryCols = pq.ResultCols
 		}
+		t.bodyBuf.WriteString("RETURN QUERY " + emitSQL + ";\n")
+		t.hasEmittedSelect = true
 	}
 	if curRA != "" {
 		t.bodyBuf.WriteString(fmt.Sprintf("GET DIAGNOSTICS %s = ROW_COUNT;\n", curRA))
@@ -1689,4 +1691,116 @@ func (t *postgresTranspiler) assembleOutput() string {
 	finalBuf.WriteString(t.bodyBuf.String())
 	finalBuf.WriteString("END;\n$$;")
 	return finalBuf.String()
+}
+
+func castPostgresReturnQuerySelect(query string, cols []returnColSpec) string {
+	if len(cols) == 0 {
+		return query
+	}
+	trimmed := strings.TrimSpace(query)
+	upper := strings.ToUpper(trimmed)
+	if !strings.HasPrefix(upper, "SELECT") {
+		return query
+	}
+	prefixEnd := len("SELECT")
+	rest := trimmed[prefixEnd:]
+	leadSpace := len(rest) - len(strings.TrimLeft(rest, " \t\n\r"))
+	prefixEnd += leadSpace
+	restTrimmed := trimmed[prefixEnd:]
+	restUpper := strings.ToUpper(restTrimmed)
+	if strings.HasPrefix(restUpper, "DISTINCT") && len(restTrimmed) > len("DISTINCT") && isSQLSpace(restTrimmed[len("DISTINCT")]) {
+		prefixEnd += len("DISTINCT")
+		rem := trimmed[prefixEnd:]
+		prefixEnd += len(rem) - len(strings.TrimLeft(rem, " \t\n\r"))
+	}
+
+	idxFrom := findTopLevelFrom(trimmed)
+	selectListEnd := len(trimmed)
+	if idxFrom != -1 {
+		selectListEnd = idxFrom
+	}
+	if prefixEnd >= selectListEnd {
+		return query
+	}
+
+	selectItems := splitTopLevelArgs(strings.TrimSpace(trimmed[prefixEnd:selectListEnd]))
+	if len(selectItems) != len(cols) {
+		return query
+	}
+
+	casted := make([]string, len(selectItems))
+	for i, item := range selectItems {
+		casted[i] = castSinglePostgresSelectExpr(item, cols[i].sqlType)
+	}
+	prefix := trimmed[:prefixEnd]
+	suffix := ""
+	if idxFrom != -1 {
+		suffix = " " + strings.TrimSpace(trimmed[idxFrom:])
+	}
+	return prefix + strings.Join(casted, ", ") + suffix
+}
+
+func castSinglePostgresSelectExpr(item, sqlType string) string {
+	expr := strings.TrimSpace(item)
+	sqlType = strings.TrimSpace(sqlType)
+	if expr == "" || expr == "*" || strings.HasSuffix(expr, ".*") || sqlType == "" {
+		return expr
+	}
+	base, alias := splitTopLevelAsAlias(expr)
+	if strings.Contains(base, "::") {
+		return expr
+	}
+	castExpr := base + "::" + sqlType
+	if !isSimpleColumnRef(base) {
+		castExpr = "(" + base + ")::" + sqlType
+	}
+	if alias != "" {
+		return castExpr + " " + alias
+	}
+	return castExpr
+}
+
+func splitTopLevelAsAlias(expr string) (base, alias string) {
+	upper := strings.ToUpper(expr)
+	depth := 0
+	lastAs := -1
+	for i := 0; i < len(upper); {
+		ch := upper[i]
+		if ch == '\'' || ch == '"' || ch == '`' {
+			i = skipQuotedSpan(upper, i)
+			continue
+		}
+		if ch == '(' {
+			depth++
+			i++
+			continue
+		}
+		if ch == ')' && depth > 0 {
+			depth--
+			i++
+			continue
+		}
+		if depth == 0 && matchKeywordAt(upper, i, "AS") {
+			lastAs = i
+		}
+		i++
+	}
+	if lastAs == -1 {
+		return strings.TrimSpace(expr), ""
+	}
+	return strings.TrimSpace(expr[:lastAs]), strings.TrimSpace(expr[lastAs:])
+}
+
+func isSimpleColumnRef(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if isIdentByte(c) || c == '.' || c == '"' {
+			continue
+		}
+		return false
+	}
+	return true
 }

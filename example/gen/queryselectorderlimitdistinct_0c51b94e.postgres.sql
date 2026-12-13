@@ -1,5 +1,5 @@
 CREATE OR REPLACE PROCEDURE
-queryselectorderlimitdistinct_412d8675()
+queryselectorderlimitdistinct_0c51b94e()
 LANGUAGE plpgsql AS $$
 #variable_conflict use_variable
 DECLARE
@@ -16,7 +16,7 @@ BEGIN
 	-- Order (single, chained, clause.OrderBy with clause.Expr)
 	PERFORM id, name, age, role, company_id, updated_at, deleted_at FROM users WHERE deleted_at IS NULL ORDER BY age desc, name;
 	PERFORM id, name, age, role, company_id, updated_at, deleted_at FROM users WHERE deleted_at IS NULL ORDER BY age desc, name;
-	PERFORM id, name, age, role, company_id, updated_at, deleted_at FROM users WHERE deleted_at IS NULL ORDER BY FIELD(id,1,2,3);
+	PERFORM id, name, age, role, company_id, updated_at, deleted_at FROM users WHERE deleted_at IS NULL ORDER BY CASE id WHEN 1 THEN 1 WHEN 2 THEN 2 WHEN 3 THEN 3 ELSE 0 END;
 	-- Limit & Offset including -1 reset in chained queries
 	PERFORM id, name, age, role, company_id, updated_at, deleted_at FROM users WHERE deleted_at IS NULL LIMIT 3;
 	PERFORM id, name, age, role, company_id, updated_at, deleted_at FROM users WHERE deleted_at IS NULL LIMIT 10;

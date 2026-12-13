@@ -1,5 +1,5 @@
 CREATE OR REPLACE FUNCTION
-queryallobjects_c0a69f30()
+queryallobjects_6467755b()
 RETURNS TABLE(id BIGINT, name TEXT, age SMALLINT, role TEXT, company_id BIGINT, updated_at TIMESTAMP, deleted_at TIMESTAMP)
 LANGUAGE plpgsql AS $$
 #variable_conflict use_column
@@ -8,7 +8,7 @@ DECLARE
 BEGIN
 	-- 3. Retrieving all objects with Find(&users) + RowsAffected.
 	--
-	RETURN QUERY SELECT id, name, age, role, company_id, updated_at, deleted_at FROM users WHERE deleted_at IS NULL;
+	RETURN QUERY SELECT id::BIGINT, name::TEXT, age::SMALLINT, role::TEXT, company_id::BIGINT, updated_at::TIMESTAMP, deleted_at::TIMESTAMP FROM users WHERE deleted_at IS NULL;
 	GET DIAGNOSTICS v_result_RowsAffected = ROW_COUNT;
 END;
 $$;

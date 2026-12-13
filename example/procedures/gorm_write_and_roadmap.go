@@ -53,7 +53,7 @@ func (s *QueryDocsService) WriteTraditionalAndOnConflict(ctx context.Context, na
 	}
 	if err := s.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "id"}},
-		DoUpdates: clause.Assignments(map[string]any{"age": gorm.Expr("age + ?", 1), "role": "verified"}),
+		DoUpdates: clause.Assignments(map[string]any{"age": gorm.Expr("users.age + ?", 1), "role": "verified"}),
 	}).Create(&QueryUser{ID: user.ID, Name: name, Age: age, Role: "member", CompanyID: 1}).Error; err != nil {
 		return 0, err
 	}
@@ -129,7 +129,7 @@ func (s *QueryDocsService) WriteGenericsGormG(ctx context.Context, userID uint, 
 	if err != nil {
 		return 0, err
 	}
-	ra4, err := gorm.G[QueryUser](s.db.Unscoped()).Where("id = ?", 999994).Delete(ctx)
+	ra4, err := gorm.G[QueryOrder](s.db).Where("id = ?", 999994).Delete(ctx)
 	if err != nil {
 		return 0, err
 	}

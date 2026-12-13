@@ -232,7 +232,7 @@ func TestGormQueryDocsDryRunOracle(t *testing.T) {
 				"SELECT id, name, age FROM users WHERE id IN (1, 2, 3);",
 			},
 			wantPGSubs: []string{
-				"RETURN QUERY SELECT id, name, age FROM users WHERE id IN (1, 2, 3);",
+				"RETURN QUERY SELECT id::BIGINT, name::TEXT, age::SMALLINT FROM users WHERE id IN (1, 2, 3);",
 			},
 		},
 		{
@@ -335,7 +335,7 @@ func TestGormQueryDocsDryRunOracle(t *testing.T) {
 				"SELECT id, name, age FROM users WHERE age BETWEEN 18 AND 30;",
 			},
 			wantPGSubs: []string{
-				"RETURN QUERY SELECT id, name, age FROM users WHERE age BETWEEN 18 AND 30;",
+				"RETURN QUERY SELECT id::BIGINT, name::TEXT, age::SMALLINT FROM users WHERE age BETWEEN 18 AND 30;",
 			},
 		},
 		{
@@ -424,7 +424,7 @@ func TestGormQueryDocsDryRunOracle(t *testing.T) {
 			},
 			wantPGSubs: []string{
 				"RETURNS TABLE(name TEXT, age SMALLINT)",
-				"RETURN QUERY SELECT name, age FROM users ORDER BY FIELD(id,1,2,3);",
+				"RETURN QUERY SELECT name::TEXT, age::SMALLINT FROM users ORDER BY CASE id WHEN 1 THEN 1 WHEN 2 THEN 2 WHEN 3 THEN 3 ELSE 0 END;",
 			},
 		},
 		{
@@ -627,7 +627,7 @@ func TestGormQueryDocsDryRunOracle(t *testing.T) {
 			},
 			wantPGSubs: []string{
 				"t__name TEXT",
-				"RETURN QUERY SELECT users.id, users.name, users.age, users.company_id, users.updated_at, users.deleted_at, t.name AS t__name FROM users LEFT JOIN (SELECT name FROM companies) AS t ON t.name = v_u_Company_Name WHERE users.deleted_at IS NULL;",
+				"RETURN QUERY SELECT users.id::BIGINT, users.name::TEXT, users.age::SMALLINT, users.company_id::BIGINT, users.updated_at::TIMESTAMP, users.deleted_at::TIMESTAMP, t.name::TEXT AS t__name FROM users LEFT JOIN (SELECT name FROM companies) AS t ON t.name = v_u_Company_Name WHERE users.deleted_at IS NULL;",
 			},
 		},
 		{
@@ -696,7 +696,7 @@ func TestGormQueryDocsDryRunOracle(t *testing.T) {
 				"SELECT orders.id, orders.user_id, orders.amount, orders.finished_at, orders.created_at FROM orders join (SELECT MAX(orders.finished_at) as latest FROM orders left join users u on orders.user_id = u.id WHERE u.age > 18 GROUP BY orders.user_id) q on orders.finished_at = q.latest;",
 			},
 			wantPGSubs: []string{
-				"RETURN QUERY SELECT orders.id, orders.user_id, orders.amount, orders.finished_at, orders.created_at FROM orders join (SELECT MAX(orders.finished_at) as latest FROM orders left join users u on orders.user_id = u.id WHERE u.age > 18 GROUP BY orders.user_id) q on orders.finished_at = q.latest;",
+				"RETURN QUERY SELECT orders.id::BIGINT, orders.user_id::BIGINT, orders.amount::NUMERIC, orders.finished_at::TIMESTAMP, orders.created_at::TIMESTAMP FROM orders join (SELECT MAX(orders.finished_at) as latest FROM orders left join users u on orders.user_id = u.id WHERE u.age > 18 GROUP BY orders.user_id) q on orders.finished_at = q.latest;",
 			},
 		},
 		{
@@ -729,7 +729,7 @@ func TestGormQueryDocsDryRunOracle(t *testing.T) {
 			},
 			wantPGSubs: []string{
 				`RETURNS TABLE(name TEXT, age SMALLINT)`,
-				`RETURN QUERY SELECT DISTINCT name, age FROM users WHERE (id IN (20, 21, 22) AND name NOT IN ('jinzhu', 'jinzhu 2') OR (name = 'jinzhu 2' AND age = 18)) AND name <> 'bob' AND age > 20 ORDER BY name, age desc;`,
+				`RETURN QUERY SELECT DISTINCT name::TEXT, age::SMALLINT FROM users WHERE (id IN (20, 21, 22) AND name NOT IN ('jinzhu', 'jinzhu 2') OR (name = 'jinzhu 2' AND age = 18)) AND name <> 'bob' AND age > 20 ORDER BY name, age desc;`,
 			},
 		},
 		{
@@ -1152,7 +1152,7 @@ func (s *Svc) UnscopedSoftDelete(ctx context.Context) ([]User, error) {
 		for _, want := range []string{
 			"PERFORM id, name, age FROM users WHERE age > 10;",
 			"PERFORM id, name, age FROM users WHERE age > 20;",
-			"RETURN QUERY SELECT id, name, age FROM users WHERE age > 30;",
+			"RETURN QUERY SELECT id::BIGINT, name::TEXT, age::SMALLINT FROM users WHERE age > 30;",
 		} {
 			if !strings.Contains(pgSQL, want) {
 				t.Errorf("Postgres OverwrittenReturnSliceDedup missing %q.\nGot:\n%s", want, pgSQL)

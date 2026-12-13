@@ -1,5 +1,5 @@
 CREATE OR REPLACE FUNCTION
-queryscanexamples_db99df35()
+queryscanexamples_4a507105()
 RETURNS TABLE(name TEXT, age INTEGER, email TEXT)
 LANGUAGE plpgsql AS $$
 #variable_conflict use_column
@@ -19,6 +19,6 @@ BEGIN
 					v_single_Age := _prev_1;
 			END IF;
 	END;
-	RETURN QUERY SELECT name, age, email FROM users WHERE name = 'Antonio';
+	RETURN QUERY SELECT name::TEXT, age::INTEGER, email::TEXT FROM users WHERE name = 'Antonio';
 END;
 $$;

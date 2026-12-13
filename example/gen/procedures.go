@@ -43,10 +43,10 @@ func NewProcedures(db *gorm.DB) Procedures {
 func (p *gormProcedures) ProcessBilling(ctx context.Context, userID int64, amount float64) (procedures.BillingResult, error) {
 	var result procedures.BillingResult
 	if p.db != nil && p.db.Dialector != nil && p.db.Dialector.Name() == "postgres" {
-		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM processbilling_fe09e534(?, ?)", userID, amount), &result)
+		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM processbilling_8c5cadb1(?, ?)", userID, amount), &result)
 		return result, err
 	}
-	err := p.db.WithContext(ctx).Raw("CALL processbilling_fe09e534(?, ?)", userID, amount).Scan(&result).Error
+	err := p.db.WithContext(ctx).Raw("CALL processbilling_8c5cadb1(?, ?)", userID, amount).Scan(&result).Error
 	return result, err
 }
 
@@ -58,10 +58,10 @@ func (p *gormProcedures) ComplexFormatTest(ctx context.Context, action int64, da
 func (p *gormProcedures) UpdateUserStatus(ctx context.Context, userID int64, isActive bool) (procedures.UserStatusResult, error) {
 	var result procedures.UserStatusResult
 	if p.db != nil && p.db.Dialector != nil && p.db.Dialector.Name() == "postgres" {
-		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM updateuserstatus_294cfe08(?, ?)", userID, isActive), &result)
+		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM updateuserstatus_1b4fd0e5(?, ?)", userID, isActive), &result)
 		return result, err
 	}
-	err := p.db.WithContext(ctx).Raw("CALL updateuserstatus_294cfe08(?, ?)", userID, isActive).Scan(&result).Error
+	err := p.db.WithContext(ctx).Raw("CALL updateuserstatus_1b4fd0e5(?, ?)", userID, isActive).Scan(&result).Error
 	return result, err
 }
 
@@ -93,20 +93,20 @@ func (p *gormProcedures) QuerySingleObject(ctx context.Context) error {
 func (p *gormProcedures) QueryByPrimaryKey(ctx context.Context, uuid string) ([]procedures.QueryUser, error) {
 	var result []procedures.QueryUser
 	if p.db != nil && p.db.Dialector != nil && p.db.Dialector.Name() == "postgres" {
-		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM querybyprimarykey_d35078b1(?)", uuid), &result)
+		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM querybyprimarykey_dd878521(?)", uuid), &result)
 		return result, err
 	}
-	err := p.db.WithContext(ctx).Raw("CALL querybyprimarykey_d35078b1(?)", uuid).Scan(&result).Error
+	err := p.db.WithContext(ctx).Raw("CALL querybyprimarykey_dd878521(?)", uuid).Scan(&result).Error
 	return result, err
 }
 
 func (p *gormProcedures) QueryAllObjects(ctx context.Context) ([]procedures.QueryUser, error) {
 	var result []procedures.QueryUser
 	if p.db != nil && p.db.Dialector != nil && p.db.Dialector.Name() == "postgres" {
-		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM queryallobjects_c0a69f30()"), &result)
+		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM queryallobjects_6467755b()"), &result)
 		return result, err
 	}
-	err := p.db.WithContext(ctx).Raw("CALL queryallobjects_c0a69f30()").Scan(&result).Error
+	err := p.db.WithContext(ctx).Raw("CALL queryallobjects_6467755b()").Scan(&result).Error
 	return result, err
 }
 
@@ -116,17 +116,17 @@ func (p *gormProcedures) QueryConditions(ctx context.Context, lastWeek time.Time
 }
 
 func (p *gormProcedures) QuerySelectOrderLimitDistinct(ctx context.Context) error {
-	err := p.db.WithContext(ctx).Exec("CALL queryselectorderlimitdistinct_412d8675()").Error
+	err := p.db.WithContext(ctx).Exec("CALL queryselectorderlimitdistinct_0c51b94e()").Error
 	return err
 }
 
 func (p *gormProcedures) QueryGroupByHaving(ctx context.Context) ([]procedures.QueryOrderSummary, error) {
 	var result []procedures.QueryOrderSummary
 	if p.db != nil && p.db.Dialector != nil && p.db.Dialector.Name() == "postgres" {
-		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM querygroupbyhaving_1f25a5bc()"), &result)
+		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM querygroupbyhaving_d5f5edeb()"), &result)
 		return result, err
 	}
-	err := p.db.WithContext(ctx).Raw("CALL querygroupbyhaving_1f25a5bc()").Scan(&result).Error
+	err := p.db.WithContext(ctx).Raw("CALL querygroupbyhaving_d5f5edeb()").Scan(&result).Error
 	return result, err
 }
 
@@ -148,30 +148,30 @@ func (p *gormProcedures) QueryJoinsAllPatterns(ctx context.Context) error {
 func (p *gormProcedures) QueryScanExamples(ctx context.Context) ([]procedures.QueryUserScanResult, error) {
 	var result []procedures.QueryUserScanResult
 	if p.db != nil && p.db.Dialector != nil && p.db.Dialector.Name() == "postgres" {
-		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM queryscanexamples_db99df35()"), &result)
+		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM queryscanexamples_4a507105()"), &result)
 		return result, err
 	}
-	err := p.db.WithContext(ctx).Raw("CALL queryscanexamples_db99df35()").Scan(&result).Error
+	err := p.db.WithContext(ctx).Raw("CALL queryscanexamples_4a507105()").Scan(&result).Error
 	return result, err
 }
 
 func (p *gormProcedures) WriteTraditionalAndOnConflict(ctx context.Context, name string, age uint8) (uint, error) {
 	var result uint
 	if p.db != nil && p.db.Dialector != nil && p.db.Dialector.Name() == "postgres" {
-		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM writetraditionalandonconflict_559089a2(?, ?)", name, age), &result)
+		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM writetraditionalandonconflict_65685308(?, ?)", name, age), &result)
 		return result, err
 	}
-	err := p.db.WithContext(ctx).Raw("CALL writetraditionalandonconflict_559089a2(?, ?)", name, age).Scan(&result).Error
+	err := p.db.WithContext(ctx).Raw("CALL writetraditionalandonconflict_65685308(?, ?)", name, age).Scan(&result).Error
 	return result, err
 }
 
 func (p *gormProcedures) WriteGenericsGormG(ctx context.Context, userID uint, newName string) (int, error) {
 	var result int
 	if p.db != nil && p.db.Dialector != nil && p.db.Dialector.Name() == "postgres" {
-		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM writegenericsgormg_5452471a(?, ?)", userID, newName), &result)
+		err := gormproc.Scan(p.db.WithContext(ctx).Raw("SELECT * FROM writegenericsgormg_bff5c171(?, ?)", userID, newName), &result)
 		return result, err
 	}
-	err := p.db.WithContext(ctx).Raw("CALL writegenericsgormg_5452471a(?, ?)", userID, newName).Scan(&result).Error
+	err := p.db.WithContext(ctx).Raw("CALL writegenericsgormg_bff5c171(?, ?)", userID, newName).Scan(&result).Error
 	return result, err
 }
 
@@ -226,11 +226,11 @@ func (p *gormProcedures) SyncCompanyQuotaInOut(ctx context.Context, companyID ui
 	return err
 }
 
-//go:embed processbilling_fe09e534.postgres.sql
-var sql_processbilling_fe09e534_pg string
+//go:embed processbilling_8c5cadb1.postgres.sql
+var sql_processbilling_8c5cadb1_pg string
 
-//go:embed processbilling_fe09e534.mysql.sql
-var sql_processbilling_fe09e534_my string
+//go:embed processbilling_8c5cadb1.mysql.sql
+var sql_processbilling_8c5cadb1_my string
 
 //go:embed complexformattest_82ef5920.postgres.sql
 var sql_complexformattest_82ef5920_pg string
@@ -238,11 +238,11 @@ var sql_complexformattest_82ef5920_pg string
 //go:embed complexformattest_82ef5920.mysql.sql
 var sql_complexformattest_82ef5920_my string
 
-//go:embed updateuserstatus_294cfe08.postgres.sql
-var sql_updateuserstatus_294cfe08_pg string
+//go:embed updateuserstatus_1b4fd0e5.postgres.sql
+var sql_updateuserstatus_1b4fd0e5_pg string
 
-//go:embed updateuserstatus_294cfe08.mysql.sql
-var sql_updateuserstatus_294cfe08_my string
+//go:embed updateuserstatus_1b4fd0e5.mysql.sql
+var sql_updateuserstatus_1b4fd0e5_my string
 
 //go:embed transferfunds_ebf51bb9.postgres.sql
 var sql_transferfunds_ebf51bb9_pg string
@@ -262,17 +262,17 @@ var sql_querysingleobject_29fd62d7_pg string
 //go:embed querysingleobject_29fd62d7.mysql.sql
 var sql_querysingleobject_29fd62d7_my string
 
-//go:embed querybyprimarykey_d35078b1.postgres.sql
-var sql_querybyprimarykey_d35078b1_pg string
+//go:embed querybyprimarykey_dd878521.postgres.sql
+var sql_querybyprimarykey_dd878521_pg string
 
-//go:embed querybyprimarykey_d35078b1.mysql.sql
-var sql_querybyprimarykey_d35078b1_my string
+//go:embed querybyprimarykey_dd878521.mysql.sql
+var sql_querybyprimarykey_dd878521_my string
 
-//go:embed queryallobjects_c0a69f30.postgres.sql
-var sql_queryallobjects_c0a69f30_pg string
+//go:embed queryallobjects_6467755b.postgres.sql
+var sql_queryallobjects_6467755b_pg string
 
-//go:embed queryallobjects_c0a69f30.mysql.sql
-var sql_queryallobjects_c0a69f30_my string
+//go:embed queryallobjects_6467755b.mysql.sql
+var sql_queryallobjects_6467755b_my string
 
 //go:embed queryconditions_261141d0.postgres.sql
 var sql_queryconditions_261141d0_pg string
@@ -280,17 +280,17 @@ var sql_queryconditions_261141d0_pg string
 //go:embed queryconditions_261141d0.mysql.sql
 var sql_queryconditions_261141d0_my string
 
-//go:embed queryselectorderlimitdistinct_412d8675.postgres.sql
-var sql_queryselectorderlimitdistinct_412d8675_pg string
+//go:embed queryselectorderlimitdistinct_0c51b94e.postgres.sql
+var sql_queryselectorderlimitdistinct_0c51b94e_pg string
 
-//go:embed queryselectorderlimitdistinct_412d8675.mysql.sql
-var sql_queryselectorderlimitdistinct_412d8675_my string
+//go:embed queryselectorderlimitdistinct_0c51b94e.mysql.sql
+var sql_queryselectorderlimitdistinct_0c51b94e_my string
 
-//go:embed querygroupbyhaving_1f25a5bc.postgres.sql
-var sql_querygroupbyhaving_1f25a5bc_pg string
+//go:embed querygroupbyhaving_d5f5edeb.postgres.sql
+var sql_querygroupbyhaving_d5f5edeb_pg string
 
-//go:embed querygroupbyhaving_1f25a5bc.mysql.sql
-var sql_querygroupbyhaving_1f25a5bc_my string
+//go:embed querygroupbyhaving_d5f5edeb.mysql.sql
+var sql_querygroupbyhaving_d5f5edeb_my string
 
 //go:embed querygroupbyhavingandrows_24a49bc7.postgres.sql
 var sql_querygroupbyhavingandrows_24a49bc7_pg string
@@ -304,23 +304,23 @@ var sql_queryjoinsallpatterns_cbcc8c43_pg string
 //go:embed queryjoinsallpatterns_cbcc8c43.mysql.sql
 var sql_queryjoinsallpatterns_cbcc8c43_my string
 
-//go:embed queryscanexamples_db99df35.postgres.sql
-var sql_queryscanexamples_db99df35_pg string
+//go:embed queryscanexamples_4a507105.postgres.sql
+var sql_queryscanexamples_4a507105_pg string
 
-//go:embed queryscanexamples_db99df35.mysql.sql
-var sql_queryscanexamples_db99df35_my string
+//go:embed queryscanexamples_4a507105.mysql.sql
+var sql_queryscanexamples_4a507105_my string
 
-//go:embed writetraditionalandonconflict_559089a2.postgres.sql
-var sql_writetraditionalandonconflict_559089a2_pg string
+//go:embed writetraditionalandonconflict_65685308.postgres.sql
+var sql_writetraditionalandonconflict_65685308_pg string
 
-//go:embed writetraditionalandonconflict_559089a2.mysql.sql
-var sql_writetraditionalandonconflict_559089a2_my string
+//go:embed writetraditionalandonconflict_65685308.mysql.sql
+var sql_writetraditionalandonconflict_65685308_my string
 
-//go:embed writegenericsgormg_5452471a.postgres.sql
-var sql_writegenericsgormg_5452471a_pg string
+//go:embed writegenericsgormg_bff5c171.postgres.sql
+var sql_writegenericsgormg_bff5c171_pg string
 
-//go:embed writegenericsgormg_5452471a.mysql.sql
-var sql_writegenericsgormg_5452471a_my string
+//go:embed writegenericsgormg_bff5c171.mysql.sql
+var sql_writegenericsgormg_bff5c171_my string
 
 //go:embed getdashboardsummaries_cc5a964f.postgres.sql
 var sql_getdashboardsummaries_cc5a964f_pg string
@@ -343,10 +343,10 @@ var sql_billing_synccompanyquota_80943f52_my string
 var RegisteredProcedures = []gormproc.ProcedureMeta{
 	{
 		BaseName:    "processbilling",
-		Hash:        "fe09e534",
-		FullName:    "processbilling_fe09e534",
-		PostgresSQL: sql_processbilling_fe09e534_pg,
-		MySQLSQL:    sql_processbilling_fe09e534_my,
+		Hash:        "8c5cadb1",
+		FullName:    "processbilling_8c5cadb1",
+		PostgresSQL: sql_processbilling_8c5cadb1_pg,
+		MySQLSQL:    sql_processbilling_8c5cadb1_my,
 	},
 	{
 		BaseName:    "complexformattest",
@@ -357,10 +357,10 @@ var RegisteredProcedures = []gormproc.ProcedureMeta{
 	},
 	{
 		BaseName:    "updateuserstatus",
-		Hash:        "294cfe08",
-		FullName:    "updateuserstatus_294cfe08",
-		PostgresSQL: sql_updateuserstatus_294cfe08_pg,
-		MySQLSQL:    sql_updateuserstatus_294cfe08_my,
+		Hash:        "1b4fd0e5",
+		FullName:    "updateuserstatus_1b4fd0e5",
+		PostgresSQL: sql_updateuserstatus_1b4fd0e5_pg,
+		MySQLSQL:    sql_updateuserstatus_1b4fd0e5_my,
 	},
 	{
 		BaseName:    "transferfunds",
@@ -385,17 +385,17 @@ var RegisteredProcedures = []gormproc.ProcedureMeta{
 	},
 	{
 		BaseName:    "querybyprimarykey",
-		Hash:        "d35078b1",
-		FullName:    "querybyprimarykey_d35078b1",
-		PostgresSQL: sql_querybyprimarykey_d35078b1_pg,
-		MySQLSQL:    sql_querybyprimarykey_d35078b1_my,
+		Hash:        "dd878521",
+		FullName:    "querybyprimarykey_dd878521",
+		PostgresSQL: sql_querybyprimarykey_dd878521_pg,
+		MySQLSQL:    sql_querybyprimarykey_dd878521_my,
 	},
 	{
 		BaseName:    "queryallobjects",
-		Hash:        "c0a69f30",
-		FullName:    "queryallobjects_c0a69f30",
-		PostgresSQL: sql_queryallobjects_c0a69f30_pg,
-		MySQLSQL:    sql_queryallobjects_c0a69f30_my,
+		Hash:        "6467755b",
+		FullName:    "queryallobjects_6467755b",
+		PostgresSQL: sql_queryallobjects_6467755b_pg,
+		MySQLSQL:    sql_queryallobjects_6467755b_my,
 	},
 	{
 		BaseName:    "queryconditions",
@@ -406,17 +406,17 @@ var RegisteredProcedures = []gormproc.ProcedureMeta{
 	},
 	{
 		BaseName:    "queryselectorderlimitdistinct",
-		Hash:        "412d8675",
-		FullName:    "queryselectorderlimitdistinct_412d8675",
-		PostgresSQL: sql_queryselectorderlimitdistinct_412d8675_pg,
-		MySQLSQL:    sql_queryselectorderlimitdistinct_412d8675_my,
+		Hash:        "0c51b94e",
+		FullName:    "queryselectorderlimitdistinct_0c51b94e",
+		PostgresSQL: sql_queryselectorderlimitdistinct_0c51b94e_pg,
+		MySQLSQL:    sql_queryselectorderlimitdistinct_0c51b94e_my,
 	},
 	{
 		BaseName:    "querygroupbyhaving",
-		Hash:        "1f25a5bc",
-		FullName:    "querygroupbyhaving_1f25a5bc",
-		PostgresSQL: sql_querygroupbyhaving_1f25a5bc_pg,
-		MySQLSQL:    sql_querygroupbyhaving_1f25a5bc_my,
+		Hash:        "d5f5edeb",
+		FullName:    "querygroupbyhaving_d5f5edeb",
+		PostgresSQL: sql_querygroupbyhaving_d5f5edeb_pg,
+		MySQLSQL:    sql_querygroupbyhaving_d5f5edeb_my,
 	},
 	{
 		BaseName:    "querygroupbyhavingandrows",
@@ -434,24 +434,24 @@ var RegisteredProcedures = []gormproc.ProcedureMeta{
 	},
 	{
 		BaseName:    "queryscanexamples",
-		Hash:        "db99df35",
-		FullName:    "queryscanexamples_db99df35",
-		PostgresSQL: sql_queryscanexamples_db99df35_pg,
-		MySQLSQL:    sql_queryscanexamples_db99df35_my,
+		Hash:        "4a507105",
+		FullName:    "queryscanexamples_4a507105",
+		PostgresSQL: sql_queryscanexamples_4a507105_pg,
+		MySQLSQL:    sql_queryscanexamples_4a507105_my,
 	},
 	{
 		BaseName:    "writetraditionalandonconflict",
-		Hash:        "559089a2",
-		FullName:    "writetraditionalandonconflict_559089a2",
-		PostgresSQL: sql_writetraditionalandonconflict_559089a2_pg,
-		MySQLSQL:    sql_writetraditionalandonconflict_559089a2_my,
+		Hash:        "65685308",
+		FullName:    "writetraditionalandonconflict_65685308",
+		PostgresSQL: sql_writetraditionalandonconflict_65685308_pg,
+		MySQLSQL:    sql_writetraditionalandonconflict_65685308_my,
 	},
 	{
 		BaseName:    "writegenericsgormg",
-		Hash:        "5452471a",
-		FullName:    "writegenericsgormg_5452471a",
-		PostgresSQL: sql_writegenericsgormg_5452471a_pg,
-		MySQLSQL:    sql_writegenericsgormg_5452471a_my,
+		Hash:        "bff5c171",
+		FullName:    "writegenericsgormg_bff5c171",
+		PostgresSQL: sql_writegenericsgormg_bff5c171_pg,
+		MySQLSQL:    sql_writegenericsgormg_bff5c171_my,
 	},
 	{
 		BaseName:    "getdashboardsummaries",

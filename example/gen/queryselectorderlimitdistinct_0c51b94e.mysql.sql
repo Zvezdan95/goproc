@@ -1,4 +1,4 @@
-CREATE PROCEDURE queryselectorderlimitdistinct_412d8675()
+CREATE PROCEDURE queryselectorderlimitdistinct_0c51b94e()
 BEGIN
 	DECLARE v_distinctNameCnt BIGINT DEFAULT 0;
 	DECLARE v_distinctPairCnt BIGINT DEFAULT 0;

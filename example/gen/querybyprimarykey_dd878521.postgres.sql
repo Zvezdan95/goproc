@@ -1,5 +1,5 @@
 CREATE OR REPLACE FUNCTION
-querybyprimarykey_d35078b1(p_uuid TEXT)
+querybyprimarykey_dd878521(p_uuid TEXT)
 RETURNS TABLE(id BIGINT, name TEXT, age SMALLINT, role TEXT, company_id BIGINT, updated_at TIMESTAMP, deleted_at TIMESTAMP)
 LANGUAGE plpgsql AS $$
 #variable_conflict use_column
@@ -247,6 +247,6 @@ BEGIN
 			END IF;
 	END;
 	-- Generics Find with slice IN ? (sole returned result set)
-	RETURN QUERY SELECT id, name, age, role, company_id, updated_at, deleted_at FROM users WHERE id IN (1, 2, 3) AND deleted_at IS NULL;
+	RETURN QUERY SELECT id::BIGINT, name::TEXT, age::SMALLINT, role::TEXT, company_id::BIGINT, updated_at::TIMESTAMP, deleted_at::TIMESTAMP FROM users WHERE id IN (1, 2, 3) AND deleted_at IS NULL;
 END;
 $$;
