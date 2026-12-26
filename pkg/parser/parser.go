@@ -37,6 +37,14 @@ type Program struct {
 	StructDecls map[*types.Named]*ast.StructType
 }
 
+// ConstInfo records a user-defined Go constant referenced by a procedure so
+// transpilers can preserve named SQL declarations instead of raw literals.
+type ConstInfo struct {
+	Name   string
+	GoType types.Type
+	Value  ast.Expr
+}
+
 // Procedure represents a parsed and validated gormproc procedure function.
 type Procedure struct {
 	Name                  string
@@ -58,6 +66,8 @@ type Procedure struct {
 	ModelTableNames       map[*ast.CallExpr]string
 	ModelTypes            map[*ast.CallExpr]types.Type
 	GenericCallTypes      map[*ast.CallExpr]types.Type
+	UsedConsts            []ConstInfo
+	ConstValues           map[string]ast.Expr
 }
 
 // IsValidSQLIdent reports whether s is a valid unquoted SQL identifier ([a-zA-Z_][a-zA-Z0-9_]*).

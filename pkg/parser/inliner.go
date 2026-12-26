@@ -58,6 +58,9 @@ type inlineEngine struct {
 	modelTableNames       map[*ast.CallExpr]string
 	modelTypes            map[*ast.CallExpr]types.Type
 	genericCallTypes      map[*ast.CallExpr]types.Type
+	constNames            map[*types.Const]string
+	constUsedSet          map[string]bool
+	usedVarNames          map[string]bool
 }
 
 func (e *inlineEngine) recordExternalCall(rewCall *ast.CallExpr, cc *classifiedCall) {
@@ -130,6 +133,9 @@ func ResolveAndInline(proc *Procedure) (*ast.FuncDecl, error) {
 		modelTableNames:       proc.ModelTableNames,
 		modelTypes:            proc.ModelTypes,
 		genericCallTypes:      proc.GenericCallTypes,
+		constNames:            make(map[*types.Const]string),
+		constUsedSet:          make(map[string]bool),
+		usedVarNames:          collectRootUsedVarNames(proc),
 	}
 
 	ctx := &expandCtx{
@@ -188,6 +194,9 @@ func initProcedureMaps(proc *Procedure) {
 	if proc.GenericCallTypes == nil {
 		proc.GenericCallTypes = make(map[*ast.CallExpr]types.Type)
 	}
+	if proc.ConstValues == nil {
+		proc.ConstValues = make(map[string]ast.Expr)
+	}
 }
 
 func collectProcedureLocalVarTypes(proc *Procedure) {
@@ -200,11 +209,94 @@ func collectProcedureLocalVarTypes(proc *Procedure) {
 		}
 		if id, ok := n.(*ast.Ident); ok && id.Name != "_" {
 			if obj, exists := proc.Info.Defs[id]; exists && obj != nil && obj.Type() != nil {
-				proc.LocalVarTypes[id.Name] = obj.Type()
+				if _, isConst := obj.(*types.Const); !isConst {
+					proc.LocalVarTypes[id.Name] = obj.Type()
+				}
 			}
 		}
 		return true
 	})
+}
+
+func collectRootUsedVarNames(proc *Procedure) map[string]bool {
+	used := make(map[string]bool)
+	if proc == nil || proc.Func == nil {
+		return used
+	}
+	if proc.Func.Type != nil && proc.Func.Type.Params != nil {
+		for _, f := range proc.Func.Type.Params.List {
+			for _, name := range f.Names {
+				used[strings.ToLower(name.Name)] = true
+			}
+		}
+	}
+	for name := range proc.LocalVarTypes {
+		used[strings.ToLower(name)] = true
+	}
+	return used
+}
+
+var reservedConstNames = map[string]bool{
+	"res": true, "err": true, "tx": true, "ctx": true, "_": true,
+	"true": true, "false": true, "nil": true, "iota": true,
+}
+
+func (e *inlineEngine) registerConst(ctx *expandCtx, c *types.Const) string {
+	if c == nil || c.Pkg() == nil {
+		return ""
+	}
+	if c.Name() == "true" || c.Name() == "false" || c.Name() == "iota" {
+		return ""
+	}
+	if existing, ok := e.constNames[c]; ok {
+		return existing
+	}
+	lit := constToASTExpr(c)
+	if lit == nil {
+		return ""
+	}
+	preferred := c.Name()
+	if ctx != nil {
+		if ren, ok := ctx.localRename[c]; ok && ren != "" {
+			preferred = ren
+		}
+	}
+	finalName := e.allocateConstName(c, preferred)
+	e.constNames[c] = finalName
+	e.constUsedSet[strings.ToLower(finalName)] = true
+	e.rootProc.UsedConsts = append(e.rootProc.UsedConsts, ConstInfo{
+		Name:   finalName,
+		GoType: c.Type(),
+		Value:  lit,
+	})
+	e.rootProc.ConstValues[finalName] = lit
+	return finalName
+}
+
+func (e *inlineEngine) allocateConstName(c *types.Const, preferred string) string {
+	isTaken := func(name string) bool {
+		lower := strings.ToLower(name)
+		return !IsValidSQLIdent(name) || reservedConstNames[lower] || e.constUsedSet[lower] || e.usedVarNames[lower]
+	}
+	if !isTaken(preferred) {
+		return preferred
+	}
+	if c.Pkg() != nil && c.Pkg().Name() != "" && (e.rootProc.Pkg == nil || c.Pkg() != e.rootProc.Pkg.Types) {
+		pkgQualified := c.Pkg().Name() + "_" + c.Name()
+		if !isTaken(pkgQualified) {
+			return pkgQualified
+		}
+	}
+	candidate := preferred + "_const"
+	if !isTaken(candidate) {
+		return candidate
+	}
+	for i := 2; ; i++ {
+		numbered := fmt.Sprintf("%s_const%d", preferred, i)
+		if !isTaken(numbered) {
+			return numbered
+		}
+	}
 }
 
 func resolveRootFuncInfo(proc *Procedure) *FuncInfo {

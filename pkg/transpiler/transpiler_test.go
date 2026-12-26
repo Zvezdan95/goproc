@@ -2104,8 +2104,9 @@ func (s *BuilderSvc) ListItemsWithRawScan(ctx context.Context, itemID uint32) ([
 		`SELECT balance, account_type_id INTO v_acct_Balance, v_acct_AccTypeID FROM appdb.accounts WHERE account_id = p_accID;`,
 		`SELECT DISTINCT a.balance INTO v_bal FROM appdb.accounts a INNER JOIN appdb.account_types t ON t.id = a.account_type_id WHERE (a.account_id = p_accID AND a.balance >= p_minBal OR t.code = 7) AND NOT (a.status = 0) GROUP BY a.balance HAVING COUNT(*) > 1 ORDER BY a.balance DESC LIMIT 10 OFFSET 5 FOR SHARE;`,
 	}
+	myOpsCompact := collapseSQLSpace(myOps)
 	for _, want := range myOpsExpected {
-		if !strings.Contains(myOps, want) {
+		if !strings.Contains(myOpsCompact, collapseSQLSpace(want)) {
 			t.Errorf("MySQL AccountOperations missing %q.\nGot:\n%s", want, myOps)
 		}
 	}
@@ -2138,8 +2139,9 @@ func (s *BuilderSvc) ListItemsWithRawScan(ctx context.Context, itemID uint32) ([
 		`SELECT DISTINCT a.balance INTO v_bal FROM appdb.accounts a INNER JOIN appdb.account_types t ON t.id = a.account_type_id WHERE (a.account_id = p_accID AND a.balance >= p_minBal OR t.code = 7) AND NOT (a.status = 0) GROUP BY a.balance HAVING COUNT(*) > 1 ORDER BY a.balance DESC LIMIT 10 OFFSET 5 FOR SHARE;`,
 		`IF NOT FOUND THEN`,
 	}
+	pgOpsCompact := collapseSQLSpace(pgOps)
 	for _, want := range pgOpsExpected {
-		if !strings.Contains(pgOps, want) {
+		if !strings.Contains(pgOpsCompact, collapseSQLSpace(want)) {
 			t.Errorf("Postgres AccountOperations missing %q.\nGot:\n%s", want, pgOps)
 		}
 	}
@@ -2335,8 +2337,9 @@ func (s *EdgeBuilderSvc) EarlyReturnSlice(ctx context.Context, itemID uint32) ([
 		`SELECT account_id, balance, end_val, note INTO v_inl1_helperAcct_ID, v_inl1_helperAcct_Balance, v_inl1_helperAcct_End, v_inl1_helperAcct_Note FROM appdb.accounts WHERE account_id = p_accID ORDER BY account_id ASC LIMIT 1;`,
 		`SET v_helperBal = v_inl1_helperAcct_Balance;`,
 	}
+	myEdgeCompact := collapseSQLSpace(myEdge)
 	for _, want := range myEdgeExpected {
-		if !strings.Contains(myEdge, want) {
+		if !strings.Contains(myEdgeCompact, collapseSQLSpace(want)) {
 			t.Errorf("MySQL EdgeQueryOps missing %q.\nGot:\n%s", want, myEdge)
 		}
 	}
@@ -2347,7 +2350,7 @@ func (s *EdgeBuilderSvc) EarlyReturnSlice(ctx context.Context, itemID uint32) ([
 		`DECLARE v_initAcct `,
 		`DECLARE v_inl1_helperAcct `,
 	} {
-		if strings.Contains(myEdge, forbidden) {
+		if strings.Contains(myEdge, forbidden) || (strings.TrimSpace(forbidden) == forbidden && strings.Contains(myEdgeCompact, forbidden)) {
 			t.Errorf("MySQL EdgeQueryOps contains forbidden pattern %q.\nGot:\n%s", forbidden, myEdge)
 		}
 	}
@@ -2367,8 +2370,9 @@ func (s *EdgeBuilderSvc) EarlyReturnSlice(ctx context.Context, itemID uint32) ([
 		`SELECT account_id, balance, end_val, note INTO v_inl1_helperAcct_ID, v_inl1_helperAcct_Balance, v_inl1_helperAcct_End, v_inl1_helperAcct_Note FROM appdb.accounts WHERE account_id = p_accID ORDER BY account_id ASC LIMIT 1;`,
 		`v_helperBal := v_inl1_helperAcct_Balance;`,
 	}
+	pgEdgeCompact := collapseSQLSpace(pgEdge)
 	for _, want := range pgEdgeExpected {
-		if !strings.Contains(pgEdge, want) {
+		if !strings.Contains(pgEdgeCompact, collapseSQLSpace(want)) {
 			t.Errorf("Postgres EdgeQueryOps missing %q.\nGot:\n%s", want, pgEdge)
 		}
 	}
@@ -2379,7 +2383,7 @@ func (s *EdgeBuilderSvc) EarlyReturnSlice(ctx context.Context, itemID uint32) ([
 		`v_initAcct TEXT`,
 		`v_inl1_helperAcct TEXT`,
 	} {
-		if strings.Contains(pgEdge, forbidden) {
+		if strings.Contains(pgEdge, forbidden) || (strings.TrimSpace(forbidden) == forbidden && strings.Contains(pgEdgeCompact, forbidden)) {
 			t.Errorf("Postgres EdgeQueryOps contains forbidden pattern %q.\nGot:\n%s", forbidden, pgEdge)
 		}
 	}

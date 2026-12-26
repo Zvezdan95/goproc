@@ -1,5 +1,5 @@
 CREATE OR REPLACE FUNCTION
-querybyprimarykey_dd878521(p_uuid TEXT)
+querybyprimarykey_74dc6417(p_uuid TEXT)
 RETURNS TABLE(id BIGINT, name TEXT, age SMALLINT, role TEXT, company_id BIGINT, updated_at TIMESTAMP, deleted_at TIMESTAMP)
 LANGUAGE plpgsql AS $$
 #variable_conflict use_column
@@ -66,7 +66,13 @@ BEGIN
 		_prev_5 v_u1_UpdatedAt%TYPE := v_u1_UpdatedAt;
 		_prev_6 v_u1_DeletedAt%TYPE := v_u1_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_u1_ID, v_u1_Name, v_u1_Age, v_u1_Role, v_u1_CompanyID, v_u1_UpdatedAt, v_u1_DeletedAt FROM users WHERE id = 10 AND deleted_at IS NULL ORDER BY id ASC LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_u1_ID, v_u1_Name, v_u1_Age, v_u1_Role, v_u1_CompanyID, v_u1_UpdatedAt, v_u1_DeletedAt
+			    FROM users
+			    WHERE id = 10
+			      AND deleted_at IS NULL
+			    ORDER BY id ASC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_u1_ID := _prev_0;
 					v_u1_Name := _prev_1;
@@ -86,7 +92,13 @@ BEGIN
 		_prev_5 v_u2_UpdatedAt%TYPE := v_u2_UpdatedAt;
 		_prev_6 v_u2_DeletedAt%TYPE := v_u2_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_u2_ID, v_u2_Name, v_u2_Age, v_u2_Role, v_u2_CompanyID, v_u2_UpdatedAt, v_u2_DeletedAt FROM users WHERE id = '10' AND deleted_at IS NULL ORDER BY id ASC LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_u2_ID, v_u2_Name, v_u2_Age, v_u2_Role, v_u2_CompanyID, v_u2_UpdatedAt, v_u2_DeletedAt
+			    FROM users
+			    WHERE id = '10'
+			      AND deleted_at IS NULL
+			    ORDER BY id ASC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_u2_ID := _prev_0;
 					v_u2_Name := _prev_1;
@@ -102,7 +114,13 @@ BEGIN
 		_prev_1 v_u3_Name%TYPE := v_u3_Name;
 		_prev_2 v_u3_DeletedAt%TYPE := v_u3_DeletedAt;
 	BEGIN
-			SELECT id, name, deleted_at INTO v_u3_ID, v_u3_Name, v_u3_DeletedAt FROM uuid_users WHERE id = p_uuid AND deleted_at IS NULL ORDER BY id ASC LIMIT 1;
+			SELECT id, name, deleted_at
+			    INTO v_u3_ID, v_u3_Name, v_u3_DeletedAt
+			    FROM uuid_users
+			    WHERE id = p_uuid
+			      AND deleted_at IS NULL
+			    ORDER BY id ASC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_u3_ID := _prev_0;
 					v_u3_Name := _prev_1;
@@ -119,7 +137,13 @@ BEGIN
 		_prev_5 v_user_UpdatedAt%TYPE := v_user_UpdatedAt;
 		_prev_6 v_user_DeletedAt%TYPE := v_user_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_user_ID, v_user_Name, v_user_Age, v_user_Role, v_user_CompanyID, v_user_UpdatedAt, v_user_DeletedAt FROM users WHERE id = 10 AND deleted_at IS NULL ORDER BY id ASC LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_user_ID, v_user_Name, v_user_Age, v_user_Role, v_user_CompanyID, v_user_UpdatedAt, v_user_DeletedAt
+			    FROM users
+			    WHERE id = 10
+			      AND deleted_at IS NULL
+			    ORDER BY id ASC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_user_ID := _prev_0;
 					v_user_Name := _prev_1;
@@ -139,7 +163,13 @@ BEGIN
 		_prev_5 v_user_UpdatedAt%TYPE := v_user_UpdatedAt;
 		_prev_6 v_user_DeletedAt%TYPE := v_user_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_user_ID, v_user_Name, v_user_Age, v_user_Role, v_user_CompanyID, v_user_UpdatedAt, v_user_DeletedAt FROM users WHERE id = '10' AND deleted_at IS NULL ORDER BY id ASC LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_user_ID, v_user_Name, v_user_Age, v_user_Role, v_user_CompanyID, v_user_UpdatedAt, v_user_DeletedAt
+			    FROM users
+			    WHERE id = '10'
+			      AND deleted_at IS NULL
+			    ORDER BY id ASC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_user_ID := _prev_0;
 					v_user_Name := _prev_1;
@@ -155,7 +185,13 @@ BEGIN
 		_prev_1 v_uuidUser_Name%TYPE := v_uuidUser_Name;
 		_prev_2 v_uuidUser_DeletedAt%TYPE := v_uuidUser_DeletedAt;
 	BEGIN
-			SELECT id, name, deleted_at INTO v_uuidUser_ID, v_uuidUser_Name, v_uuidUser_DeletedAt FROM uuid_users WHERE id = p_uuid AND deleted_at IS NULL ORDER BY id ASC LIMIT 1;
+			SELECT id, name, deleted_at
+			    INTO v_uuidUser_ID, v_uuidUser_Name, v_uuidUser_DeletedAt
+			    FROM uuid_users
+			    WHERE id = p_uuid
+			      AND deleted_at IS NULL
+			    ORDER BY id ASC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_uuidUser_ID := _prev_0;
 					v_uuidUser_Name := _prev_1;
@@ -173,7 +209,13 @@ BEGIN
 		_prev_5 v_preUser_UpdatedAt%TYPE := v_preUser_UpdatedAt;
 		_prev_6 v_preUser_DeletedAt%TYPE := v_preUser_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_preUser_ID, v_preUser_Name, v_preUser_Age, v_preUser_Role, v_preUser_CompanyID, v_preUser_UpdatedAt, v_preUser_DeletedAt FROM users WHERE id = 10 AND deleted_at IS NULL ORDER BY id ASC LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_preUser_ID, v_preUser_Name, v_preUser_Age, v_preUser_Role, v_preUser_CompanyID, v_preUser_UpdatedAt, v_preUser_DeletedAt
+			    FROM users
+			    WHERE id = 10
+			      AND deleted_at IS NULL
+			    ORDER BY id ASC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_preUser_ID := _prev_0;
 					v_preUser_Name := _prev_1;
@@ -194,7 +236,14 @@ BEGIN
 		_prev_5 v_preUser2_UpdatedAt%TYPE := v_preUser2_UpdatedAt;
 		_prev_6 v_preUser2_DeletedAt%TYPE := v_preUser2_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_preUser2_ID, v_preUser2_Name, v_preUser2_Age, v_preUser2_Role, v_preUser2_CompanyID, v_preUser2_UpdatedAt, v_preUser2_DeletedAt FROM users WHERE id = 10 AND id = 20 AND deleted_at IS NULL ORDER BY id ASC LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_preUser2_ID, v_preUser2_Name, v_preUser2_Age, v_preUser2_Role, v_preUser2_CompanyID, v_preUser2_UpdatedAt, v_preUser2_DeletedAt
+			    FROM users
+			    WHERE id = 10
+			      AND id = 20
+			      AND deleted_at IS NULL
+			    ORDER BY id ASC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_preUser2_ID := _prev_0;
 					v_preUser2_Name := _prev_1;
@@ -214,7 +263,13 @@ BEGIN
 		_prev_5 v_preModelResult_UpdatedAt%TYPE := v_preModelResult_UpdatedAt;
 		_prev_6 v_preModelResult_DeletedAt%TYPE := v_preModelResult_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_preModelResult_ID, v_preModelResult_Name, v_preModelResult_Age, v_preModelResult_Role, v_preModelResult_CompanyID, v_preModelResult_UpdatedAt, v_preModelResult_DeletedAt FROM users WHERE id = 10 AND deleted_at IS NULL ORDER BY id ASC LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_preModelResult_ID, v_preModelResult_Name, v_preModelResult_Age, v_preModelResult_Role, v_preModelResult_CompanyID, v_preModelResult_UpdatedAt, v_preModelResult_DeletedAt
+			    FROM users
+			    WHERE id = 10
+			      AND deleted_at IS NULL
+			    ORDER BY id ASC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_preModelResult_ID := _prev_0;
 					v_preModelResult_Name := _prev_1;
@@ -235,7 +290,12 @@ BEGIN
 		_prev_5 v_user_UpdatedAt%TYPE := v_user_UpdatedAt;
 		_prev_6 v_user_DeletedAt%TYPE := v_user_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_user_ID, v_user_Name, v_user_Age, v_user_Role, v_user_CompanyID, v_user_UpdatedAt, v_user_DeletedAt FROM users WHERE id = 10 ORDER BY id ASC LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_user_ID, v_user_Name, v_user_Age, v_user_Role, v_user_CompanyID, v_user_UpdatedAt, v_user_DeletedAt
+			    FROM users
+			    WHERE id = 10
+			    ORDER BY id ASC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_user_ID := _prev_0;
 					v_user_Name := _prev_1;
@@ -247,6 +307,9 @@ BEGIN
 			END IF;
 	END;
 	-- Generics Find with slice IN ? (sole returned result set)
-	RETURN QUERY SELECT id::BIGINT, name::TEXT, age::SMALLINT, role::TEXT, company_id::BIGINT, updated_at::TIMESTAMP, deleted_at::TIMESTAMP FROM users WHERE id IN (1, 2, 3) AND deleted_at IS NULL;
+	RETURN QUERY SELECT id::BIGINT, name::TEXT, age::SMALLINT, role::TEXT, company_id::BIGINT, updated_at::TIMESTAMP, deleted_at::TIMESTAMP
+	    FROM users
+	    WHERE id IN (1, 2, 3)
+	      AND deleted_at IS NULL;
 END;
 $$;

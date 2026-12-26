@@ -1,5 +1,5 @@
 CREATE OR REPLACE PROCEDURE
-billing.synccompanyquota_80943f52(p_companyID BIGINT, p_bonus BIGINT, INOUT p_runningTotal BIGINT, INOUT p_activeUsers BIGINT)
+billing.synccompanyquota_e1b56d77(p_companyID BIGINT, p_bonus BIGINT, INOUT p_runningTotal BIGINT, INOUT p_activeUsers BIGINT)
 LANGUAGE plpgsql AS $$
 #variable_conflict use_variable
 BEGIN
@@ -11,7 +11,11 @@ BEGIN
 	DECLARE
 		_prev_0 p_activeUsers%TYPE := p_activeUsers;
 	BEGIN
-			SELECT COUNT(*) INTO p_activeUsers FROM users WHERE company_id = p_companyID AND deleted_at IS NULL;
+			SELECT COUNT(*)
+			    INTO p_activeUsers
+			    FROM users
+			    WHERE company_id = p_companyID
+			      AND deleted_at IS NULL;
 			IF NOT FOUND THEN
 					p_activeUsers := _prev_0;
 			END IF;

@@ -209,7 +209,10 @@ func hasTopLevelOR(cond string) bool {
 	return false
 }
 
-func extractSQLStringLit(expr ast.Expr) (string, bool) {
+func extractSQLStringLit(expr ast.Expr, proc ...*parser.Procedure) (string, bool) {
+	if len(proc) > 0 && proc[0] != nil {
+		expr = resolveConstASTExpr(proc[0], expr)
+	}
 	if expr == nil {
 		return "", false
 	}
@@ -277,7 +280,7 @@ func extractTableBaseAndAlias(tableExpr string) (base string, alias string) {
 	return trimmed, ""
 }
 
-func parseLockingClause(arg ast.Expr) string {
+func parseLockingClause(arg ast.Expr, proc ...*parser.Procedure) string {
 	if arg == nil {
 		return ""
 	}
@@ -297,15 +300,15 @@ func parseLockingClause(arg ast.Expr) string {
 		}
 		switch keyId.Name {
 		case "Strength":
-			if s, ok := extractSQLStringLit(kv.Value); ok {
+			if s, ok := extractSQLStringLit(kv.Value, proc...); ok {
 				strength = strings.TrimSpace(s)
 			}
 		case "Options":
-			if s, ok := extractSQLStringLit(kv.Value); ok {
+			if s, ok := extractSQLStringLit(kv.Value, proc...); ok {
 				options = strings.TrimSpace(s)
 			}
 		case "Table":
-			table = extractClauseColumnName(kv.Value)
+			table = extractClauseColumnName(kv.Value, proc...)
 		}
 	}
 	if strength == "" {
@@ -321,7 +324,7 @@ func parseLockingClause(arg ast.Expr) string {
 	return clauseStr
 }
 
-func parseOrderByClause(arg ast.Expr, varCtx *procVarContext, extractArg func(ast.Expr) string) string {
+func parseOrderByClause(arg ast.Expr, varCtx *procVarContext, extractArg func(ast.Expr) string, proc ...*parser.Procedure) string {
 	if arg == nil {
 		return ""
 	}
@@ -342,9 +345,9 @@ func parseOrderByClause(arg ast.Expr, varCtx *procVarContext, extractArg func(as
 		}
 		switch keyId.Name {
 		case "Expression":
-			exprSQL = parseOrderByExpressionField(kv.Value, varCtx, extractArg)
+			exprSQL = parseOrderByExpressionField(kv.Value, varCtx, extractArg, proc...)
 		case "Columns":
-			cols = append(cols, parseOrderByColumnsField(kv.Value)...)
+			cols = append(cols, parseOrderByColumnsField(kv.Value, proc...)...)
 		}
 	}
 	if exprSQL != "" {
@@ -356,7 +359,7 @@ func parseOrderByClause(arg ast.Expr, varCtx *procVarContext, extractArg func(as
 	return ""
 }
 
-func parseOrderByExpressionField(val ast.Expr, varCtx *procVarContext, extractArg func(ast.Expr) string) string {
+func parseOrderByExpressionField(val ast.Expr, varCtx *procVarContext, extractArg func(ast.Expr) string, proc ...*parser.Procedure) string {
 	exprComp, ok := unwrapAddrExpr(val).(*ast.CompositeLit)
 	if !ok {
 		return ""
@@ -375,7 +378,7 @@ func parseOrderByExpressionField(val ast.Expr, varCtx *procVarContext, extractAr
 		}
 		switch ekId.Name {
 		case "SQL":
-			if s, ok := extractSQLStringLit(ekv.Value); ok {
+			if s, ok := extractSQLStringLit(ekv.Value, proc...); ok {
 				sqlStr = s
 			}
 		case "WithoutParentheses":
@@ -411,7 +414,7 @@ func parseOrderByExpressionField(val ast.Expr, varCtx *procVarContext, extractAr
 	return substitutePlaceholders(sqlStr, argStrs)
 }
 
-func parseOrderByColumnsField(val ast.Expr) []string {
+func parseOrderByColumnsField(val ast.Expr, proc ...*parser.Procedure) []string {
 	cComp, ok := val.(*ast.CompositeLit)
 	if !ok {
 		return nil
@@ -434,7 +437,7 @@ func parseOrderByColumnsField(val ast.Expr) []string {
 				continue
 			}
 			if ckId.Name == "Column" {
-				colName = extractClauseColumnName(ckv.Value)
+				colName = extractClauseColumnName(ckv.Value, proc...)
 			} else if ckId.Name == "Desc" {
 				if id, ok := ckv.Value.(*ast.Ident); ok && id.Name == "true" {
 					desc = true
@@ -784,7 +787,7 @@ func (cb conditionBuilder) inCond(col string, elts []string) string {
 }
 
 func (cb conditionBuilder) build(args []ast.Expr) string {
-	if strLit, ok := extractSQLStringLit(args[0]); ok {
+	if strLit, ok := extractSQLStringLit(args[0], cb.proc); ok {
 		return cb.buildStringCondition(strLit, args)
 	}
 	if sComp, ok := isSliceLitExpr(args[0], cb.varCtx); ok {
@@ -847,7 +850,7 @@ func (cb conditionBuilder) buildMapCondition(mComp *ast.CompositeLit) string {
 		if !ok {
 			continue
 		}
-		kStr, ok := extractSQLStringLit(kv.Key)
+		kStr, ok := extractSQLStringLit(kv.Key, cb.proc)
 		if !ok {
 			continue
 		}
@@ -898,7 +901,7 @@ func (cb conditionBuilder) buildStructCondition(stComp *ast.CompositeLit, extraF
 	var parts []string
 	if len(extraFields) > 0 {
 		for _, fArg := range extraFields {
-			fName, ok := extractSQLStringLit(fArg)
+			fName, ok := extractSQLStringLit(fArg, cb.proc)
 			if !ok {
 				continue
 			}
@@ -908,7 +911,7 @@ func (cb conditionBuilder) buildStructCondition(stComp *ast.CompositeLit, extraF
 		}
 	} else {
 		for _, kv := range pairs {
-			if isZeroLitExpr(kv.val) {
+			if isZeroLitExpr(kv.val, cb.proc) {
 				continue
 			}
 			col := cb.qualifyCol(resolveWriteColumnName(kv.key, condStruct))
@@ -1036,7 +1039,7 @@ func (b *subqueryBuilder) applyStep(st gormChainStep) {
 		b.unscoped = true
 	case "Table":
 		if len(args) > 0 {
-			if tbl, ok := extractSQLStringLit(args[0]); ok {
+			if tbl, ok := extractSQLStringLit(args[0], b.proc); ok {
 				b.tableName = substitutePlaceholdersSmart(tbl, args[1:], b.proc, dName, b.varCtx, b.extractArg, b.declareStructField, nil)
 			}
 		}
@@ -1059,31 +1062,34 @@ func (b *subqueryBuilder) applyStep(st gormChainStep) {
 		b.applyWhereStep(st.name, args)
 	case "Joins":
 		if len(args) > 0 {
-			if j, ok := extractSQLStringLit(args[0]); ok {
+			if j, ok := extractSQLStringLit(args[0], b.proc); ok {
 				b.joins = append(b.joins, substitutePlaceholdersSmart(j, args[1:], b.proc, dName, b.varCtx, b.extractArg, b.declareStructField, nil))
 			}
 		}
 	case "Group":
 		if len(args) > 0 {
-			if g, ok := extractSQLStringLit(args[0]); ok {
+			if g, ok := extractSQLStringLit(args[0], b.proc); ok {
 				b.groupBy = strings.TrimSpace(g)
 			}
 		}
 	case "Having":
 		if len(args) > 0 {
-			if h, ok := extractSQLStringLit(args[0]); ok {
+			if h, ok := extractSQLStringLit(args[0], b.proc); ok {
 				b.havingClauses = append(b.havingClauses, substitutePlaceholdersSmart(h, args[1:], b.proc, dName, b.varCtx, b.extractArg, b.declareStructField, nil))
 			}
 		}
 	case "Order":
 		if len(args) > 0 {
-			if o, ok := extractSQLStringLit(args[0]); ok {
+			if o, ok := extractSQLStringLit(args[0], b.proc); ok {
 				b.orders = append(b.orders, strings.TrimSpace(o))
 			}
 		}
 	case "Limit":
 		if len(args) > 0 {
-			if val := strings.TrimSpace(b.extractArg(args[0])); val == "-1" {
+			if n, ok := extractConstIntLit(b.proc, args[0]); ok && n == -1 {
+				b.hasLimit = false
+				b.limitExpr = ""
+			} else if val := strings.TrimSpace(b.extractArg(args[0])); val == "-1" {
 				b.hasLimit = false
 				b.limitExpr = ""
 			} else {
@@ -1093,7 +1099,9 @@ func (b *subqueryBuilder) applyStep(st gormChainStep) {
 		}
 	case "Offset":
 		if len(args) > 0 {
-			if val := strings.TrimSpace(b.extractArg(args[0])); val == "-1" {
+			if n, ok := extractConstIntLit(b.proc, args[0]); ok && n == -1 {
+				b.offsetExpr = ""
+			} else if val := strings.TrimSpace(b.extractArg(args[0])); val == "-1" {
 				b.offsetExpr = ""
 			} else {
 				b.offsetExpr = val
@@ -1199,9 +1207,9 @@ func parseSelectStepArgs(
 		return "", nil
 	}
 	if sComp, ok := isSliceLitExpr(args[0], varCtx); ok {
-		return parseSelectSliceArg(sComp, isGeneric, modelStruct)
+		return parseSelectSliceArg(sComp, isGeneric, modelStruct, proc)
 	}
-	s0, ok := extractSQLStringLit(args[0])
+	s0, ok := extractSQLStringLit(args[0], proc)
 	if !ok {
 		return "", nil
 	}
@@ -1209,7 +1217,7 @@ func parseSelectStepArgs(
 		return substitutePlaceholdersSmart(s0, args[1:], proc, dialect, varCtx, extractArg, declareStructField, nil), nil
 	}
 	if len(args) > 1 {
-		if joined, parts, okAll := parseMultiStringSelectArgs(s0, args[1:], isGeneric, modelStruct); okAll {
+		if joined, parts, okAll := parseMultiStringSelectArgs(s0, args[1:], isGeneric, modelStruct, proc); okAll {
 			return joined, parts
 		}
 	}
@@ -1221,10 +1229,10 @@ func parseSelectStepArgs(
 	return s0, splitTopLevelArgs(s0)
 }
 
-func parseSelectSliceArg(sComp *ast.CompositeLit, isGeneric bool, modelStruct *localStructInfo) (string, []string) {
+func parseSelectSliceArg(sComp *ast.CompositeLit, isGeneric bool, modelStruct *localStructInfo, proc *parser.Procedure) (string, []string) {
 	var parts []string
 	for _, elt := range sComp.Elts {
-		s, ok := extractSQLStringLit(elt)
+		s, ok := extractSQLStringLit(elt, proc)
 		if !ok {
 			continue
 		}
@@ -1241,10 +1249,10 @@ func parseSelectSliceArg(sComp *ast.CompositeLit, isGeneric bool, modelStruct *l
 	return strings.Join(parts, ", "), parts
 }
 
-func parseMultiStringSelectArgs(first string, rest []ast.Expr, isGeneric bool, modelStruct *localStructInfo) (string, []string, bool) {
+func parseMultiStringSelectArgs(first string, rest []ast.Expr, isGeneric bool, modelStruct *localStructInfo, proc *parser.Procedure) (string, []string, bool) {
 	parts := []string{first}
 	for _, a := range rest {
-		s, ok := extractSQLStringLit(a)
+		s, ok := extractSQLStringLit(a, proc)
 		if !ok {
 			return "", nil, false
 		}
@@ -1267,12 +1275,12 @@ type parsedGenericJoinTarget struct {
 	subqueryExpr ast.Expr
 }
 
-func parseGenericJoinTarget(expr ast.Expr) *parsedGenericJoinTarget {
+func parseGenericJoinTarget(expr ast.Expr, proc ...*parser.Procedure) *parsedGenericJoinTarget {
 	if expr == nil {
 		return nil
 	}
 	res := &parsedGenericJoinTarget{joinType: "LEFT"}
-	if !unwrapGenericJoinTarget(expr, res) {
+	if !unwrapGenericJoinTarget(expr, res, proc...) {
 		return nil
 	}
 	if res.alias == "" {
@@ -1281,7 +1289,7 @@ func parseGenericJoinTarget(expr ast.Expr) *parsedGenericJoinTarget {
 	return res
 }
 
-func unwrapGenericJoinTarget(e ast.Expr, res *parsedGenericJoinTarget) bool {
+func unwrapGenericJoinTarget(e ast.Expr, res *parsedGenericJoinTarget, proc ...*parser.Procedure) bool {
 	call, ok := e.(*ast.CallExpr)
 	if !ok {
 		return false
@@ -1293,22 +1301,22 @@ func unwrapGenericJoinTarget(e ast.Expr, res *parsedGenericJoinTarget) bool {
 	switch sel.Sel.Name {
 	case "As":
 		if len(call.Args) >= 1 {
-			if alias, ok := extractSQLStringLit(call.Args[0]); ok {
+			if alias, ok := extractSQLStringLit(call.Args[0], proc...); ok {
 				res.alias = alias
 			}
 		}
-		return unwrapGenericJoinTarget(sel.X, res)
+		return unwrapGenericJoinTarget(sel.X, res, proc...)
 	case "Has":
 		res.joinType = "INNER"
 		if len(call.Args) >= 1 {
-			if name, ok := extractSQLStringLit(call.Args[0]); ok {
+			if name, ok := extractSQLStringLit(call.Args[0], proc...); ok {
 				res.assocName = name
 			}
 		}
 		return res.assocName != ""
 	case "Association":
 		if len(call.Args) >= 1 {
-			if name, ok := extractSQLStringLit(call.Args[0]); ok {
+			if name, ok := extractSQLStringLit(call.Args[0], proc...); ok {
 				res.assocName = name
 			}
 		}
@@ -1318,7 +1326,7 @@ func unwrapGenericJoinTarget(e ast.Expr, res *parsedGenericJoinTarget) bool {
 		return res.assocName != ""
 	case "AssociationFrom":
 		if len(call.Args) >= 2 {
-			if name, ok := extractSQLStringLit(call.Args[0]); ok {
+			if name, ok := extractSQLStringLit(call.Args[0], proc...); ok {
 				res.assocName = name
 			}
 			res.subqueryExpr = call.Args[1]
@@ -1422,17 +1430,17 @@ func extractJoinCallbackConds(
 					terms = append(terms, gormWhereTerm{op: "AND", cond: c})
 				}
 			case "Select":
-				selects = append(selects, extractJoinCallbackSelects(st.call.Args, targetStruct)...)
+				selects = append(selects, extractJoinCallbackSelects(st.call.Args, targetStruct, proc)...)
 			}
 		}
 	}
 	return terms, selects
 }
 
-func extractJoinCallbackSelects(args []ast.Expr, targetStruct *localStructInfo) []string {
+func extractJoinCallbackSelects(args []ast.Expr, targetStruct *localStructInfo, proc *parser.Procedure) []string {
 	var selects []string
 	for _, a := range args {
-		s, ok := extractSQLStringLit(a)
+		s, ok := extractSQLStringLit(a, proc)
 		if !ok {
 			continue
 		}

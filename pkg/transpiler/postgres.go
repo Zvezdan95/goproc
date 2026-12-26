@@ -41,6 +41,7 @@ type postgresTranspiler struct {
 	paramMap           map[string]bool
 	varSQLTypes        map[string]string
 	declaredVars       map[string]bool
+	usedConstVars      map[string]bool
 	varComments        map[string]string
 	returnFieldTypes   map[string]string
 	topLevelInitedVars map[string]bool
@@ -83,6 +84,7 @@ func newPostgresTranspiler(proc *parser.Procedure, fn *ast.FuncDecl, hash string
 		paramMap:         make(map[string]bool),
 		varSQLTypes:      make(map[string]string),
 		declaredVars:     make(map[string]bool),
+		usedConstVars:    make(map[string]bool),
 		varComments:      make(map[string]string),
 		returnFieldTypes: extractReturnStructFieldTypes(proc),
 		resVarTypes:      make(map[string]string),
@@ -99,6 +101,7 @@ func newPostgresTranspiler(proc *parser.Procedure, fn *ast.FuncDecl, hash string
 		}
 	}
 	t.extractParams()
+	t.registerProcConsts()
 	t.varCtx = collectProcVarContext(proc, fn, analysis, "postgres")
 	t.initMultiReturnModes()
 	for varName, ls := range t.varCtx.LocalStructs {
@@ -397,12 +400,26 @@ func (t *postgresTranspiler) ensureSliceJSONVar(sliceVarName string) string {
 	return "v_" + flat
 }
 
+func (t *postgresTranspiler) registerProcConsts() {
+	if t.proc == nil {
+		return
+	}
+	for _, ci := range t.proc.UsedConsts {
+		t.declaredVars[ci.Name] = true
+		t.varSQLTypes[ci.Name] = resolveConstSQLType(ci, "postgres")
+	}
+}
+
 func (t *postgresTranspiler) extractArg(expr ast.Expr) string {
 	if expr == nil {
 		return "''"
 	}
 	switch e := expr.(type) {
 	case *ast.Ident:
+		if isProcConst(t.proc, e.Name) {
+			t.usedConstVars[e.Name] = true
+			return "v_" + e.Name
+		}
 		return resolveIdentSQL(e.Name, t.localVarMap, t.paramMap, t.dialect)
 	case *ast.BasicLit:
 		return formatPostgresBasicLit(e)
@@ -525,11 +542,10 @@ func (t *postgresTranspiler) extractSprintfCall(e *ast.CallExpr) (string, bool) 
 	if !ok || sel.Sel.Name != "Sprintf" || len(e.Args) < 1 {
 		return "", false
 	}
-	lit, ok := e.Args[0].(*ast.BasicLit)
+	format, ok := extractSQLStringLit(e.Args[0], t.proc)
 	if !ok {
 		return "", false
 	}
-	format := strings.Trim(lit.Value, "\"")
 	strArgs := make([]string, 0, len(e.Args)-1)
 	for i := 1; i < len(e.Args); i++ {
 		strArgs = append(strArgs, t.extractArg(e.Args[i]))
@@ -640,12 +656,13 @@ func (t *postgresTranspiler) emitParsedQuery(expr ast.Expr, pq *gormParsedQuery,
 func (t *postgresTranspiler) emitSelectResultQuery(expr ast.Expr, pq *gormParsedQuery, curRA string) {
 	trimmedQuery := strings.TrimSpace(pq.SQL)
 	if t.useJSONBEnvelope && pq.DestName != "" && t.varCtx.SliceVars[pq.DestName] && !t.overwrittenQueries[expr] {
+		compactQuery := collapseSQLWhitespace(trimmedQuery)
 		targetJSONVar := t.ensureSliceJSONVar(pq.DestName)
 		if t.scalarSliceVars[pq.DestName] {
-			aliasedSQL, colAlias := ensureSingleSelectColumnAlias(trimmedQuery)
+			aliasedSQL, colAlias := ensureSingleSelectColumnAlias(compactQuery)
 			t.bodyBuf.WriteString(fmt.Sprintf("SELECT COALESCE(jsonb_agg(_gp_q.%s), '[]'::jsonb) INTO %s FROM (%s) AS _gp_q;\n", colAlias, targetJSONVar, aliasedSQL))
 		} else {
-			t.bodyBuf.WriteString(fmt.Sprintf("SELECT COALESCE(jsonb_agg(to_jsonb(_gp_q)), '[]'::jsonb) INTO %s FROM (%s) AS _gp_q;\n", targetJSONVar, trimmedQuery))
+			t.bodyBuf.WriteString(fmt.Sprintf("SELECT COALESCE(jsonb_agg(to_jsonb(_gp_q)), '[]'::jsonb) INTO %s FROM (%s) AS _gp_q;\n", targetJSONVar, compactQuery))
 		}
 		if curRA != "" {
 			t.bodyBuf.WriteString(fmt.Sprintf("GET DIAGNOSTICS %s = ROW_COUNT;\n", curRA))
@@ -1002,7 +1019,7 @@ func (t *postgresTranspiler) handleBlankOrErrAssign(s *ast.AssignStmt) bool {
 func (t *postgresTranspiler) emitSubProcOrSelectIntoCall(call *ast.CallExpr) bool {
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 		if pkgId, ok := sel.X.(*ast.Ident); ok && pkgId.Name == "gormproc" && sel.Sel.Name == "SelectInto" {
-			return emitPostgresSelectInto(&t.bodyBuf, call, t.extractArg)
+			return emitPostgresSelectInto(&t.bodyBuf, call, t.extractArg, t.proc)
 		}
 		args := extractNonCtxArgs(call.Args, t.extractArg)
 		subName := resolveSubProcCallName(t.proc, call, sel.Sel.Name)
@@ -1069,7 +1086,7 @@ func (t *postgresTranspiler) resolveSelectorAssignLHS(sel *ast.SelectorExpr, s *
 		if len(s.Rhs) > 0 {
 			recordStructFieldAssign(t.varCtx, xId.Name, ls, fieldName, s.Rhs[0], t.extractArg)
 			if _, pkGo := primaryKeyColumn(ls, false); pkGo == fieldName {
-				if isZeroLitExpr(s.Rhs[0]) {
+				if isZeroLitExpr(s.Rhs[0], t.proc) {
 					delete(t.varCtx.StructPKInit, xId.Name)
 				} else {
 					t.varCtx.StructPKInit[xId.Name] = t.extractArg(s.Rhs[0])
@@ -1223,11 +1240,15 @@ func (t *postgresTranspiler) emitCursorLoop(s *ast.ForStmt, rowsVar, cursorSQL s
 	cols := splitSelectTopLevelColumns(cursorSQL)
 	needsLabel := hasLoopBranchStmt(s.Body)
 	t.stmtDepth++
+	loopSep := " LOOP\n"
+	if strings.Contains(cursorSQL, "\n") {
+		loopSep = "\nLOOP\n"
+	}
 	if needsLabel {
 		t.loopStack = append(t.loopStack, loopContext{label: loopLabel})
-		t.bodyBuf.WriteString(fmt.Sprintf("<<%s>>\nFOR %s IN %s LOOP\n", loopLabel, recVar, cursorSQL))
+		t.bodyBuf.WriteString(fmt.Sprintf("<<%s>>\nFOR %s IN %s%s", loopLabel, recVar, cursorSQL, loopSep))
 	} else {
-		t.bodyBuf.WriteString(fmt.Sprintf("FOR %s IN %s LOOP\n", recVar, cursorSQL))
+		t.bodyBuf.WriteString(fmt.Sprintf("FOR %s IN %s%s", recVar, cursorSQL, loopSep))
 	}
 	for i, sv := range scanVars {
 		if i < len(cols) {
@@ -1380,6 +1401,10 @@ func (t *postgresTranspiler) emitRaiseExceptionCall(expr ast.Expr) bool {
 		if lit, ok := call.Args[0].(*ast.BasicLit); ok {
 			msg := strings.Trim(lit.Value, "\"'`")
 			t.bodyBuf.WriteString(fmt.Sprintf("RAISE EXCEPTION '%s';\n", strings.ReplaceAll(msg, "'", "''")))
+			return true
+		}
+		if id, ok := call.Args[0].(*ast.Ident); ok && isProcConst(t.proc, id.Name) {
+			t.bodyBuf.WriteString(fmt.Sprintf("RAISE EXCEPTION '%%', %s;\n", t.extractArg(call.Args[0])))
 			return true
 		}
 	}
@@ -1591,7 +1616,7 @@ func (t *postgresTranspiler) emitExprStmt(s *ast.ExprStmt) {
 		}
 		if pkgId, ok := sel.X.(*ast.Ident); ok && pkgId.Name == "gormproc" {
 			if sel.Sel.Name == "SelectInto" {
-				emitPostgresSelectInto(&t.bodyBuf, call, t.extractArg)
+				emitPostgresSelectInto(&t.bodyBuf, call, t.extractArg, t.proc)
 			}
 			return
 		}
@@ -1683,8 +1708,12 @@ func (t *postgresTranspiler) writeHeader(finalBuf *bytes.Buffer) {
 func (t *postgresTranspiler) assembleOutput() string {
 	var finalBuf bytes.Buffer
 	t.writeHeader(&finalBuf)
-	if t.varDecls.Len() > 0 {
+	constDecls := formatPostgresConstDecls(t.proc, t.varSQLTypes, t.usedConstVars)
+	if constDecls != "" || t.varDecls.Len() > 0 {
 		finalBuf.WriteString("DECLARE\n")
+		if constDecls != "" {
+			finalBuf.WriteString(constDecls)
+		}
 		finalBuf.WriteString(t.varDecls.String())
 	}
 	finalBuf.WriteString("BEGIN\n")
@@ -1735,7 +1764,12 @@ func castPostgresReturnQuerySelect(query string, cols []returnColSpec) string {
 	prefix := trimmed[:prefixEnd]
 	suffix := ""
 	if idxFrom != -1 {
-		suffix = " " + strings.TrimSpace(trimmed[idxFrom:])
+		if strings.Contains(trimmed[:idxFrom], "\n") {
+			fromIndent := extractFromLineIndent(trimmed, idxFrom)
+			suffix = "\n" + fromIndent + strings.TrimSpace(trimmed[idxFrom:])
+		} else {
+			suffix = " " + strings.TrimSpace(trimmed[idxFrom:])
+		}
 	}
 	return prefix + strings.Join(casted, ", ") + suffix
 }

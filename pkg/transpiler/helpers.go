@@ -603,12 +603,21 @@ func normalizeQueryForPostgres(query string) string {
 	return out
 }
 
-// skipQuotedOrAdvance writes/skips a quoted string literal starting at s[i].
+// skipQuotedSpan skips a quoted SQL literal starting at s[i], handling both doubled
+// quotes (” / "") and backslash-escaped quotes (\' / \" / \\) outside backticks.
 func skipQuotedSpan(s string, i int) int {
 	q := s[i]
 	i++
 	for i < len(s) {
+		if q != '`' && s[i] == '\\' && i+1 < len(s) {
+			i += 2
+			continue
+		}
 		if s[i] == q {
+			if i+1 < len(s) && s[i+1] == q {
+				i += 2
+				continue
+			}
 			return i + 1
 		}
 		i++
@@ -1667,15 +1676,14 @@ func formatCallStmt(subName string, args []string) string {
 // emitPostgresSelectInto emits a PL/pgSQL SELECT ... INTO statement wrapped in a sub-block that
 // preserves target variables' prior values when 0 rows are returned (matching Go and MySQL semantics),
 // while keeping legitimate NULL column values when a row IS found.
-func emitPostgresSelectInto(bodyBuf *bytes.Buffer, call *ast.CallExpr, extractArg func(ast.Expr) string) bool {
+func emitPostgresSelectInto(bodyBuf *bytes.Buffer, call *ast.CallExpr, extractArg func(ast.Expr) string, proc ...*parser.Procedure) bool {
 	if len(call.Args) < 2 {
 		return false
 	}
-	queryLit, ok := call.Args[1].(*ast.BasicLit)
+	rawQuery, ok := extractSQLStringLit(call.Args[1], proc...)
 	if !ok {
 		return false
 	}
-	rawQuery := strings.Trim(queryLit.Value, "`\"")
 	isMultiline := strings.Contains(rawQuery, "\n")
 	query := normalizeQueryForPostgres(rawQuery)
 	if isMultiline {

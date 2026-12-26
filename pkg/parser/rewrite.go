@@ -167,6 +167,9 @@ func (e *inlineEngine) rewriteSelectorExpr(ctx *expandCtx, ex *ast.SelectorExpr)
 	}
 	// Check if selector resolves to a package-level Go const (e.g. pkg.ConstVal)
 	if obj, ok := ctx.fn.Info.Uses[ex.Sel].(*types.Const); ok {
+		if constName := e.registerConst(ctx, obj); constName != "" {
+			return &ast.Ident{Name: constName}, nil, nil
+		}
 		if lit := constToASTExpr(obj); lit != nil {
 			return lit, nil, nil
 		}
@@ -285,13 +288,18 @@ func (e *inlineEngine) rewriteIdent(ctx *expandCtx, id *ast.Ident) ast.Expr {
 	if sub, ok := ctx.paramSub[obj]; ok {
 		return cloneExprBasic(sub)
 	}
+	if c, ok := obj.(*types.Const); ok {
+		if constName := e.registerConst(ctx, c); constName != "" {
+			return &ast.Ident{Name: constName}
+		}
+		if id.Name != "true" && id.Name != "false" {
+			if lit := constToASTExpr(c); lit != nil {
+				return lit
+			}
+		}
+	}
 	if ren, ok := ctx.localRename[obj]; ok {
 		return &ast.Ident{Name: ren}
-	}
-	if c, ok := obj.(*types.Const); ok && id.Name != "true" && id.Name != "false" {
-		if lit := constToASTExpr(c); lit != nil {
-			return lit
-		}
 	}
 	return &ast.Ident{Name: id.Name}
 }

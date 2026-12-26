@@ -1,5 +1,5 @@
 CREATE OR REPLACE PROCEDURE
-querysingleobject_29fd62d7()
+querysingleobject_8512a8b6()
 LANGUAGE plpgsql AS $$
 #variable_conflict use_variable
 DECLARE
@@ -52,7 +52,12 @@ BEGIN
 		_prev_5 v_u1_UpdatedAt%TYPE := v_u1_UpdatedAt;
 		_prev_6 v_u1_DeletedAt%TYPE := v_u1_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_u1_ID, v_u1_Name, v_u1_Age, v_u1_Role, v_u1_CompanyID, v_u1_UpdatedAt, v_u1_DeletedAt FROM users WHERE deleted_at IS NULL ORDER BY id ASC LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_u1_ID, v_u1_Name, v_u1_Age, v_u1_Role, v_u1_CompanyID, v_u1_UpdatedAt, v_u1_DeletedAt
+			    FROM users
+			    WHERE deleted_at IS NULL
+			    ORDER BY id ASC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_u1_ID := _prev_0;
 					v_u1_Name := _prev_1;
@@ -72,7 +77,11 @@ BEGIN
 		_prev_5 v_u2_UpdatedAt%TYPE := v_u2_UpdatedAt;
 		_prev_6 v_u2_DeletedAt%TYPE := v_u2_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_u2_ID, v_u2_Name, v_u2_Age, v_u2_Role, v_u2_CompanyID, v_u2_UpdatedAt, v_u2_DeletedAt FROM users WHERE deleted_at IS NULL LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_u2_ID, v_u2_Name, v_u2_Age, v_u2_Role, v_u2_CompanyID, v_u2_UpdatedAt, v_u2_DeletedAt
+			    FROM users
+			    WHERE deleted_at IS NULL
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_u2_ID := _prev_0;
 					v_u2_Name := _prev_1;
@@ -92,7 +101,12 @@ BEGIN
 		_prev_5 v_u3_UpdatedAt%TYPE := v_u3_UpdatedAt;
 		_prev_6 v_u3_DeletedAt%TYPE := v_u3_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_u3_ID, v_u3_Name, v_u3_Age, v_u3_Role, v_u3_CompanyID, v_u3_UpdatedAt, v_u3_DeletedAt FROM users WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_u3_ID, v_u3_Name, v_u3_Age, v_u3_Role, v_u3_CompanyID, v_u3_UpdatedAt, v_u3_DeletedAt
+			    FROM users
+			    WHERE deleted_at IS NULL
+			    ORDER BY id DESC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_u3_ID := _prev_0;
 					v_u3_Name := _prev_1;
@@ -113,7 +127,12 @@ BEGIN
 		_prev_5 v_user_UpdatedAt%TYPE := v_user_UpdatedAt;
 		_prev_6 v_user_DeletedAt%TYPE := v_user_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_user_ID, v_user_Name, v_user_Age, v_user_Role, v_user_CompanyID, v_user_UpdatedAt, v_user_DeletedAt FROM users WHERE deleted_at IS NULL ORDER BY id ASC LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_user_ID, v_user_Name, v_user_Age, v_user_Role, v_user_CompanyID, v_user_UpdatedAt, v_user_DeletedAt
+			    FROM users
+			    WHERE deleted_at IS NULL
+			    ORDER BY id ASC
+			    LIMIT 1;
 			GET DIAGNOSTICS v_result_RowsAffected = ROW_COUNT;
 			IF NOT FOUND THEN
 					v_user_ID := _prev_0;
@@ -137,7 +156,11 @@ BEGIN
 		_prev_5 v_user_UpdatedAt%TYPE := v_user_UpdatedAt;
 		_prev_6 v_user_DeletedAt%TYPE := v_user_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_user_ID, v_user_Name, v_user_Age, v_user_Role, v_user_CompanyID, v_user_UpdatedAt, v_user_DeletedAt FROM users WHERE deleted_at IS NULL LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_user_ID, v_user_Name, v_user_Age, v_user_Role, v_user_CompanyID, v_user_UpdatedAt, v_user_DeletedAt
+			    FROM users
+			    WHERE deleted_at IS NULL
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_user_ID := _prev_0;
 					v_user_Name := _prev_1;
@@ -157,7 +180,12 @@ BEGIN
 		_prev_5 v_user_UpdatedAt%TYPE := v_user_UpdatedAt;
 		_prev_6 v_user_DeletedAt%TYPE := v_user_DeletedAt;
 	BEGIN
-			SELECT id, name, age, role, company_id, updated_at, deleted_at INTO v_user_ID, v_user_Name, v_user_Age, v_user_Role, v_user_CompanyID, v_user_UpdatedAt, v_user_DeletedAt FROM users WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 1;
+			SELECT id, name, age, role, company_id, updated_at, deleted_at
+			    INTO v_user_ID, v_user_Name, v_user_Age, v_user_Role, v_user_CompanyID, v_user_UpdatedAt, v_user_DeletedAt
+			    FROM users
+			    WHERE deleted_at IS NULL
+			    ORDER BY id DESC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_user_ID := _prev_0;
 					v_user_Name := _prev_1;
@@ -168,7 +196,11 @@ BEGIN
 					v_user_DeletedAt := _prev_6;
 			END IF;
 	END;
-	PERFORM id, name, age, role, company_id, updated_at, deleted_at FROM users WHERE deleted_at IS NULL ORDER BY id ASC LIMIT 1;
+	PERFORM id, name, age, role, company_id, updated_at, deleted_at
+	    FROM users
+	    WHERE deleted_at IS NULL
+	    ORDER BY id ASC
+	    LIMIT 1;
 	PERFORM * FROM users LIMIT 1;
 	-- Model without primary key orders by first field (code)
 	PERFORM code, name FROM languages ORDER BY code ASC LIMIT 1;
@@ -187,7 +219,12 @@ BEGIN
 		_prev_0 v_joinFirst_Code%TYPE := v_joinFirst_Code;
 		_prev_1 v_joinFirst_Name%TYPE := v_joinFirst_Name;
 	BEGIN
-			SELECT l.code, l.name INTO v_joinFirst_Code, v_joinFirst_Name FROM languages l JOIN user_languages ul ON ul.language_code = l.code ORDER BY l.name DESC, l.code ASC LIMIT 1;
+			SELECT l.code, l.name
+			    INTO v_joinFirst_Code, v_joinFirst_Name
+			    FROM languages l
+			    JOIN user_languages ul ON ul.language_code = l.code
+			    ORDER BY l.name DESC, l.code ASC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_joinFirst_Code := _prev_0;
 					v_joinFirst_Name := _prev_1;
@@ -197,7 +234,12 @@ BEGIN
 		_prev_0 v_joinTake_Code%TYPE := v_joinTake_Code;
 		_prev_1 v_joinTake_Name%TYPE := v_joinTake_Name;
 	BEGIN
-			SELECT l.code, l.name INTO v_joinTake_Code, v_joinTake_Name FROM languages l JOIN user_languages ul ON ul.language_code = l.code ORDER BY l.name DESC LIMIT 1;
+			SELECT l.code, l.name
+			    INTO v_joinTake_Code, v_joinTake_Name
+			    FROM languages l
+			    JOIN user_languages ul ON ul.language_code = l.code
+			    ORDER BY l.name DESC
+			    LIMIT 1;
 			IF NOT FOUND THEN
 					v_joinTake_Code := _prev_0;
 					v_joinTake_Name := _prev_1;

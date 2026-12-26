@@ -1272,7 +1272,10 @@ func isStructLitExpr(expr ast.Expr) (*ast.CompositeLit, bool) {
 	return nil, false
 }
 
-func isZeroLitExpr(expr ast.Expr) bool {
+func isZeroLitExpr(expr ast.Expr, proc ...*parser.Procedure) bool {
+	if len(proc) > 0 && proc[0] != nil {
+		expr = resolveConstASTExpr(proc[0], expr)
+	}
 	if expr == nil {
 		return true
 	}
@@ -1293,7 +1296,7 @@ func isZeroLitExpr(expr ast.Expr) bool {
 		return e.Name == "false" || e.Name == "nil"
 	case *ast.UnaryExpr:
 		if e.Op == token.SUB || e.Op == token.ADD {
-			return isZeroLitExpr(e.X)
+			return isZeroLitExpr(e.X, proc...)
 		}
 	}
 	return false

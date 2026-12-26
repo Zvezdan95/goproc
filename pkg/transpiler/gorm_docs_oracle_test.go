@@ -70,6 +70,10 @@ func extractGenericDryRunSQL(t *testing.T, fn func(tx *gorm.DB)) string {
 	return captured
 }
 
+func collapseSQLSpace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
 // assertPostgresReturnsTableParity verifies that if pgSQL defines a FUNCTION with RETURNS TABLE(...),
 // every RETURN QUERY SELECT ... statement inside it projects the exact same number of columns.
 func assertPostgresReturnsTableParity(t *testing.T, pgSQL string) {
@@ -961,13 +965,14 @@ func (s *Svc) UnscopedSoftDelete(ctx context.Context) ([]User, error) {
 			if err != nil {
 				t.Fatalf("ToMySQL failed: %v", err)
 			}
+			myCompact := collapseSQLSpace(mySQL)
 			for _, want := range tc.wantMySQLSubs {
-				if !strings.Contains(mySQL, want) {
+				if !strings.Contains(myCompact, collapseSQLSpace(want)) {
 					t.Errorf("MySQL output missing %q.\nOracle: %s\nGot MySQL:\n%s", want, oracleRaw, mySQL)
 				}
 			}
 			for _, forbid := range tc.forbidMySQL {
-				if strings.Contains(mySQL, forbid) {
+				if strings.Contains(myCompact, collapseSQLSpace(forbid)) {
 					t.Errorf("MySQL output contains forbidden %q.\nGot MySQL:\n%s", forbid, mySQL)
 				}
 			}
@@ -977,13 +982,14 @@ func (s *Svc) UnscopedSoftDelete(ctx context.Context) ([]User, error) {
 				t.Fatalf("ToPostgres failed: %v", err)
 			}
 			assertPostgresReturnsTableParity(t, pgSQL)
+			pgCompact := collapseSQLSpace(pgSQL)
 			for _, want := range tc.wantPGSubs {
-				if !strings.Contains(pgSQL, want) {
+				if !strings.Contains(pgCompact, collapseSQLSpace(want)) {
 					t.Errorf("Postgres output missing %q.\nOracle: %s\nGot Postgres:\n%s", want, oracleRaw, pgSQL)
 				}
 			}
 			for _, forbid := range tc.forbidPG {
-				if strings.Contains(pgSQL, forbid) {
+				if strings.Contains(pgCompact, collapseSQLSpace(forbid)) {
 					t.Errorf("Postgres output contains forbidden %q.\nGot Postgres:\n%s", forbid, pgSQL)
 				}
 			}
@@ -1087,6 +1093,7 @@ func (s *Svc) UnscopedSoftDelete(ctx context.Context) ([]User, error) {
 		if err != nil {
 			t.Fatalf("ToMySQL failed: %v", err)
 		}
+		myCompact := collapseSQLSpace(mySQL)
 		for _, want := range []string{
 			"DECLARE v_done_rows BOOLEAN DEFAULT FALSE;",
 			"DECLARE cur_rows CURSOR FOR SELECT date(created_at) as date, sum(amount) as total FROM orders GROUP BY date(created_at) HAVING sum(amount) > 100;",
@@ -1103,7 +1110,7 @@ func (s *Svc) UnscopedSoftDelete(ctx context.Context) ([]User, error) {
 			"CLOSE cur_rows;",
 			"SELECT v_grandTotal AS result;",
 		} {
-			if !strings.Contains(mySQL, want) {
+			if !strings.Contains(myCompact, collapseSQLSpace(want)) {
 				t.Errorf("MySQL Rows cursor missing %q.\nGot:\n%s", want, mySQL)
 			}
 		}
@@ -1123,6 +1130,7 @@ func (s *Svc) UnscopedSoftDelete(ctx context.Context) ([]User, error) {
 			t.Fatalf("ToPostgres failed: %v", err)
 		}
 		assertPostgresReturnsTableParity(t, pgSQL)
+		pgCompact := collapseSQLSpace(pgSQL)
 		for _, want := range []string{
 			"v_rec_rows RECORD;",
 			"FOR v_rec_rows IN SELECT date(created_at) as date, sum(amount) as total FROM orders GROUP BY date(created_at) HAVING sum(amount) > 100 LOOP",
@@ -1133,7 +1141,7 @@ func (s *Svc) UnscopedSoftDelete(ctx context.Context) ([]User, error) {
 			"END LOOP;",
 			"RETURN QUERY SELECT (v_grandTotal)::NUMERIC AS result;",
 		} {
-			if !strings.Contains(pgSQL, want) {
+			if !strings.Contains(pgCompact, collapseSQLSpace(want)) {
 				t.Errorf("Postgres Rows cursor missing %q.\nGot:\n%s", want, pgSQL)
 			}
 		}

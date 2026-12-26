@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"go/types"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/Zvezdan95/goproc/pkg/parser"
@@ -166,7 +165,7 @@ func extractGormExprOrVal(
 	unwrapped := unwrapAddrExpr(expr)
 	d := newSQLDialect(dialect)
 
-	if sqlStr, args, ok := parseGormExprCallOrLit(unwrapped); ok {
+	if sqlStr, args, ok := parseGormExprCallOrLit(unwrapped, proc); ok {
 		res := substitutePlaceholdersSmart(sqlStr, args, proc, dialect, varCtx, extractArg, declareStructField, nil)
 		return strings.TrimSpace(d.normalizeSQL(res))
 	}
@@ -183,11 +182,11 @@ func unwrapAddrExpr(expr ast.Expr) ast.Expr {
 	return expr
 }
 
-func parseGormExprCallOrLit(unwrapped ast.Expr) (string, []ast.Expr, bool) {
+func parseGormExprCallOrLit(unwrapped ast.Expr, proc ...*parser.Procedure) (string, []ast.Expr, bool) {
 	if call, ok := unwrapped.(*ast.CallExpr); ok {
 		if sel, isSel := call.Fun.(*ast.SelectorExpr); isSel && sel.Sel.Name == "Expr" {
 			if pkgId, isPkg := sel.X.(*ast.Ident); isPkg && pkgId.Name == "gorm" && len(call.Args) >= 1 {
-				if sqlStr, okLit := extractSQLStringLit(call.Args[0]); okLit {
+				if sqlStr, okLit := extractSQLStringLit(call.Args[0], proc...); okLit {
 					return sqlStr, call.Args[1:], true
 				}
 			}
@@ -210,7 +209,7 @@ func parseGormExprCallOrLit(unwrapped ast.Expr) (string, []ast.Expr, bool) {
 		}
 		switch kId.Name {
 		case "SQL":
-			if s, okLit := extractSQLStringLit(kv.Value); okLit {
+			if s, okLit := extractSQLStringLit(kv.Value, proc...); okLit {
 				sqlStr = s
 			}
 		case "Vars":
@@ -239,6 +238,7 @@ func collectSelectOmitSets(
 	builderSteps []gormChainStep,
 	modelStruct *localStructInfo,
 	varCtx *procVarContext,
+	proc ...*parser.Procedure,
 ) (restricted bool, selectAll bool, selectSet map[string]bool, omitSet map[string]bool) {
 	selectSet = make(map[string]bool)
 	omitSet = make(map[string]bool)
@@ -247,17 +247,17 @@ func collectSelectOmitSets(
 		switch st.name {
 		case "Select":
 			restricted = true
-			if collectWriteColumnTokens(st.call.Args, selectSet, modelStruct, varCtx, true) {
+			if collectWriteColumnTokens(st.call.Args, selectSet, modelStruct, varCtx, true, proc...) {
 				selectAll = true
 			}
 		case "Omit":
-			collectWriteColumnTokens(st.call.Args, omitSet, modelStruct, varCtx, false)
+			collectWriteColumnTokens(st.call.Args, omitSet, modelStruct, varCtx, false, proc...)
 		}
 	}
 	return restricted, selectAll, selectSet, omitSet
 }
 
-func collectWriteColumnTokens(args []ast.Expr, into map[string]bool, modelStruct *localStructInfo, varCtx *procVarContext, checkStar bool) bool {
+func collectWriteColumnTokens(args []ast.Expr, into map[string]bool, modelStruct *localStructInfo, varCtx *procVarContext, checkStar bool, proc ...*parser.Procedure) bool {
 	sawStar := false
 	addToken := func(raw string) {
 		for _, part := range strings.Split(raw, ",") {
@@ -281,7 +281,7 @@ func collectWriteColumnTokens(args []ast.Expr, into map[string]bool, modelStruct
 	for _, a := range args {
 		if sComp, isSlice := isSliceLitExpr(a, varCtx); isSlice {
 			for _, elt := range sComp.Elts {
-				if s, ok := extractSQLStringLit(elt); ok {
+				if s, ok := extractSQLStringLit(elt, proc...); ok {
 					if checkStar && strings.TrimSpace(s) == "*" {
 						sawStar = true
 					}
@@ -290,7 +290,7 @@ func collectWriteColumnTokens(args []ast.Expr, into map[string]bool, modelStruct
 			}
 			continue
 		}
-		if s, ok := extractSQLStringLit(a); ok {
+		if s, ok := extractSQLStringLit(a, proc...); ok {
 			if checkStar && strings.TrimSpace(s) == "*" {
 				sawStar = true
 			}
@@ -385,11 +385,11 @@ func parseOnConflictClause(
 				res.UpdateAll = true
 			}
 		case "OnConstraint":
-			if s, ok := extractSQLStringLit(kv.Value); ok {
+			if s, ok := extractSQLStringLit(kv.Value, proc); ok {
 				res.OnConstraint = strings.TrimSpace(s)
 			}
 		case "Columns":
-			res.Columns = append(res.Columns, parseOnConflictColumns(kv.Value, modelStruct)...)
+			res.Columns = append(res.Columns, parseOnConflictColumns(kv.Value, modelStruct, proc)...)
 		case "DoUpdates":
 			parseOnConflictDoUpdates(kv.Value, &res, modelStruct, proc, dialect, varCtx, extractArg, declareStructField)
 		}
@@ -397,21 +397,21 @@ func parseOnConflictClause(
 	return res
 }
 
-func parseOnConflictColumns(expr ast.Expr, modelStruct *localStructInfo) []string {
+func parseOnConflictColumns(expr ast.Expr, modelStruct *localStructInfo, proc ...*parser.Procedure) []string {
 	cComp, ok := expr.(*ast.CompositeLit)
 	if !ok {
 		return nil
 	}
 	var cols []string
 	for _, cElt := range cComp.Elts {
-		if name := extractClauseColumnName(cElt); name != "" {
+		if name := extractClauseColumnName(cElt, proc...); name != "" {
 			cols = append(cols, resolveWriteColumnName(name, modelStruct))
 		}
 	}
 	return cols
 }
 
-func extractClauseColumnName(expr ast.Expr) string {
+func extractClauseColumnName(expr ast.Expr, proc ...*parser.Procedure) string {
 	colComp, ok := expr.(*ast.CompositeLit)
 	if !ok {
 		return ""
@@ -422,7 +422,7 @@ func extractClauseColumnName(expr ast.Expr) string {
 			continue
 		}
 		if cid, ok := ckv.Key.(*ast.Ident); ok && cid.Name == "Name" {
-			if s, ok := extractSQLStringLit(ckv.Value); ok {
+			if s, ok := extractSQLStringLit(ckv.Value, proc...); ok {
 				return strings.TrimSpace(s)
 			}
 		}
@@ -474,7 +474,7 @@ func parseOnConflictCallDoUpdates(
 			return
 		}
 		for _, se := range sComp.Elts {
-			if s, ok := extractSQLStringLit(se); ok && strings.TrimSpace(s) != "" {
+			if s, ok := extractSQLStringLit(se, proc); ok && strings.TrimSpace(s) != "" {
 				res.AssignCols = append(res.AssignCols, resolveWriteColumnName(s, modelStruct))
 			}
 		}
@@ -497,7 +497,7 @@ func parseOnConflictCallDoUpdates(
 		if !ok {
 			continue
 		}
-		if kStr, ok := extractSQLStringLit(mkv.Key); ok {
+		if kStr, ok := extractSQLStringLit(mkv.Key, proc); ok {
 			entries = append(entries, mapEntry{
 				col: resolveWriteColumnName(kStr, modelStruct),
 				val: mkv.Value,
@@ -540,7 +540,7 @@ func parseOnConflictSetDoUpdates(
 				continue
 			}
 			if akId.Name == "Column" {
-				if name := extractClauseColumnName(akv.Value); name != "" {
+				if name := extractClauseColumnName(akv.Value, proc); name != "" {
 					colName = resolveWriteColumnName(name, modelStruct)
 				}
 			} else if akId.Name == "Value" {
@@ -765,7 +765,7 @@ func (b *gormWriteBuilder) build() []*gormParsedQuery {
 		return nil
 	}
 	b.explicitPKCol, b.explicitPKGo = primaryKeyColumn(b.effectiveStruct, false)
-	b.restricted, b.selectAll, b.selectSet, b.omitSet = collectSelectOmitSets(b.builderSteps, b.effectiveStruct, b.varCtx)
+	b.restricted, b.selectAll, b.selectSet, b.omitSet = collectSelectOmitSets(b.builderSteps, b.effectiveStruct, b.varCtx, b.proc)
 	b.applyWriteFilters()
 
 	method := b.terminal.name
@@ -832,7 +832,7 @@ func (b *gormWriteBuilder) resolveTableName() {
 		switch st.name {
 		case "Table":
 			if len(st.call.Args) > 0 {
-				if tbl, ok := extractSQLStringLit(st.call.Args[0]); ok {
+				if tbl, ok := extractSQLStringLit(st.call.Args[0], b.proc); ok {
 					b.tableName = substitutePlaceholdersSmart(tbl, st.call.Args[1:], b.proc, b.dialect.name(), b.varCtx, b.extractArg, b.declareStructField, nil)
 				}
 			}
@@ -972,7 +972,7 @@ func (b *gormWriteBuilder) collectPermittedMapEntries(mComp *ast.CompositeLit) [
 		if !ok {
 			continue
 		}
-		kStr, ok := extractSQLStringLit(kv.Key)
+		kStr, ok := extractSQLStringLit(kv.Key, b.proc)
 		if !ok {
 			continue
 		}
@@ -1024,7 +1024,7 @@ func (b *gormWriteBuilder) buildBatchMapCreate(sComp *ast.CompositeLit) []*gormP
 			if !ok {
 				continue
 			}
-			if kStr, ok := extractSQLStringLit(kv.Key); ok {
+			if kStr, ok := extractSQLStringLit(kv.Key, b.proc); ok {
 				col := resolveWriteColumnName(kStr, b.effectiveStruct)
 				valByCol[col] = extractGormExprOrVal(kv.Value, b.proc, b.dialect.name(), b.varCtx, b.extractArg, b.declareStructField)
 			}
@@ -1053,7 +1053,7 @@ func (b *gormWriteBuilder) buildBatchStructCreate(sComp *ast.CompositeLit) []*go
 		}
 		fm := buildStructLitFieldMap(stComp)
 		if b.explicitPKGo != "" {
-			if pkExpr, exists := fm[b.explicitPKGo]; exists && !isZeroLitExpr(pkExpr) {
+			if pkExpr, exists := fm[b.explicitPKGo]; exists && !isZeroLitExpr(pkExpr, b.proc) {
 				anyNonZeroAutoPK = true
 			}
 		}
@@ -1113,7 +1113,7 @@ func (b *gormWriteBuilder) buildBatchStructRow(fields []structFieldInfo, fm map[
 	nowExpr := b.dialect.nowExpr()
 	row := make([]string, len(fields))
 	for i, fi := range fields {
-		if valExpr, exists := fm[fi.GoName]; exists && !isZeroLitExpr(valExpr) {
+		if valExpr, exists := fm[fi.GoName]; exists && !isZeroLitExpr(valExpr, b.proc) {
 			row[i] = b.extractArg(valExpr)
 		} else if isAutoCreateTimeField(fi) || isAutoUpdateTimeField(fi) {
 			row[i] = nowExpr
@@ -1137,10 +1137,8 @@ func (b *gormWriteBuilder) resolveBatchSize(totalRows int) int {
 		bsIdx = 2
 	}
 	if len(b.terminal.call.Args) > bsIdx {
-		if lit, ok := b.terminal.call.Args[bsIdx].(*ast.BasicLit); ok && lit.Kind == token.INT {
-			if n, err := strconv.Atoi(lit.Value); err == nil && n > 0 && n < totalRows {
-				return n
-			}
+		if n, ok := extractConstIntLit(b.proc, b.terminal.call.Args[bsIdx]); ok && n > 0 && int(n) < totalRows {
+			return int(n)
 		}
 	}
 	return totalRows
@@ -1156,7 +1154,7 @@ func (b *gormWriteBuilder) buildStructLitCreate(stComp *ast.CompositeLit) []*gor
 			continue
 		}
 		if b.isAutoPKField(fi) {
-			if valExpr, exists := fm[fi.GoName]; exists && !isZeroLitExpr(valExpr) {
+			if valExpr, exists := fm[fi.GoName]; exists && !isZeroLitExpr(valExpr, b.proc) {
 				deferredPKCol = fi.Column
 				deferredPKVal = b.extractArg(valExpr)
 			}
@@ -1174,7 +1172,7 @@ func (b *gormWriteBuilder) buildStructLitCreate(stComp *ast.CompositeLit) []*gor
 }
 
 func (b *gormWriteBuilder) structLitInsertVal(fi structFieldInfo, fm map[string]ast.Expr, nowExpr string) string {
-	if valExpr, exists := fm[fi.GoName]; exists && !isZeroLitExpr(valExpr) {
+	if valExpr, exists := fm[fi.GoName]; exists && !isZeroLitExpr(valExpr, b.proc) {
 		return b.extractArg(valExpr)
 	}
 	if isAutoCreateTimeField(fi) || isAutoUpdateTimeField(fi) {
@@ -1446,7 +1444,7 @@ func (b *gormWriteBuilder) buildUpdate() []*gormParsedQuery {
 	if len(termArgs) <= valArgIdx {
 		return nil
 	}
-	rawCol, ok := extractSQLStringLit(termArgs[colArgIdx])
+	rawCol, ok := extractSQLStringLit(termArgs[colArgIdx], b.proc)
 	if !ok {
 		return nil
 	}
@@ -1512,7 +1510,7 @@ func (b *gormWriteBuilder) buildUpdatesFromStructLit(stComp *ast.CompositeLit, a
 	extraPKCond := ""
 	for _, fi := range patchStruct.Fields {
 		if fi.IsPrimaryKey || (b.explicitPKGo != "" && fi.GoName == b.explicitPKGo) {
-			if valExpr, exists := fm[fi.GoName]; exists && !isZeroLitExpr(valExpr) && b.modelArgExpr == nil {
+			if valExpr, exists := fm[fi.GoName]; exists && !isZeroLitExpr(valExpr, b.proc) && b.modelArgExpr == nil {
 				extraPKCond = fmt.Sprintf("%s = %s", fi.Column, b.extractArg(valExpr))
 			}
 			continue
@@ -1529,7 +1527,7 @@ func (b *gormWriteBuilder) buildUpdatesFromStructLit(stComp *ast.CompositeLit, a
 				sets = append(sets, fmt.Sprintf("%s = %s", fi.Column, formatDefaultFieldZeroSQL(fi, b.dialect.name())))
 			}
 			assignedCols[strings.ToLower(fi.Column)] = true
-		} else if present && !isZeroLitExpr(valExpr) {
+		} else if present && !isZeroLitExpr(valExpr, b.proc) {
 			sets = append(sets, fmt.Sprintf("%s = %s", fi.Column, b.extractArg(valExpr)))
 			assignedCols[strings.ToLower(fi.Column)] = true
 		}

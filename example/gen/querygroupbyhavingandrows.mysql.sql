@@ -1,4 +1,4 @@
-CREATE PROCEDURE querygroupbyhavingandrows_24a49bc7()
+CREATE PROCEDURE querygroupbyhavingandrows_ada57eaf()
 BEGIN
 	DECLARE v_grandTotal DOUBLE DEFAULT 0; /* Rows() cursor iteration with Group + Having + defer rows.Close() */
 	DECLARE v_dt TEXT DEFAULT '';
@@ -6,11 +6,20 @@ BEGIN
 	DECLARE v_summary_Name TEXT DEFAULT '';
 	DECLARE v_summary_Total DOUBLE DEFAULT 0;
 	DECLARE v_done_rows BOOLEAN DEFAULT FALSE;
-	DECLARE cur_rows CURSOR FOR SELECT date(created_at) as date, sum(amount) as total FROM orders GROUP BY date(created_at) HAVING sum(amount) > 100;
+	DECLARE cur_rows CURSOR FOR SELECT date(created_at) as date, sum(amount) as total
+	    FROM orders
+	    GROUP BY date(created_at)
+	    HAVING sum(amount) > 100;
 	DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_done_rows = TRUE;
 	-- 8b. Group By + First(&summary) & Rows() cursor loop with defer rows.Close().
 	--
-	SELECT name, sum(age) as total INTO v_summary_Name, v_summary_Total FROM users WHERE name LIKE "group%" AND deleted_at IS NULL GROUP BY name LIMIT 1;
+	SELECT name, sum(age) as total
+	    INTO v_summary_Name, v_summary_Total
+	    FROM users
+	    WHERE name LIKE "group%"
+	      AND deleted_at IS NULL
+	    GROUP BY name
+	    LIMIT 1;
 	-- Rows() cursor iteration with Group + Having + defer rows.Close()
 	OPEN cur_rows;
 	cur_rows_loop: LOOP

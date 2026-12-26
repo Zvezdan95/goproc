@@ -290,7 +290,7 @@ func (p *gormChainParser) parseRawOrExecChain(rawSteps []gormChainStep) []*gormP
 	if len(rawCall.Args) <= sqlArgIdx {
 		return nil
 	}
-	rawSQL, ok := extractSQLStringLit(rawCall.Args[sqlArgIdx])
+	rawSQL, ok := extractSQLStringLit(rawCall.Args[sqlArgIdx], p.proc)
 	if !ok {
 		return nil
 	}
@@ -595,7 +595,7 @@ func (b *readSegmentBuilder) resolveTableAndKeys() {
 		switch st.name {
 		case "Table":
 			if len(st.call.Args) > 0 {
-				if tbl, ok := extractSQLStringLit(st.call.Args[0]); ok {
+				if tbl, ok := extractSQLStringLit(st.call.Args[0], p.proc); ok {
 					b.tableName = substitutePlaceholdersSmart(tbl, st.call.Args[1:], p.proc, p.dialect.name(), p.varCtx, p.extractArg, p.declareStructField, nil)
 				}
 			}
@@ -680,48 +680,63 @@ func (b *readSegmentBuilder) applyBuilderStep(st gormChainStep) {
 		b.applyJoinStep(st.name, args)
 	case "Group":
 		if len(args) > 0 {
-			if g, ok := extractSQLStringLit(args[0]); ok {
+			if g, ok := extractSQLStringLit(args[0], p.proc); ok {
 				b.groupBy = strings.TrimSpace(g)
 			}
 		}
 	case "Having":
 		if len(args) > 0 {
-			if h, ok := extractSQLStringLit(args[0]); ok {
+			if h, ok := extractSQLStringLit(args[0], p.proc); ok {
 				b.havingClauses = append(b.havingClauses, substitutePlaceholdersSmart(h, args[1:], p.proc, dName, p.varCtx, p.extractArg, p.declareStructField, nil))
 			}
 		}
 	case "Order":
 		if len(args) > 0 {
-			if o, ok := extractSQLStringLit(args[0]); ok {
+			if o, ok := extractSQLStringLit(args[0], p.proc); ok {
 				b.orders = append(b.orders, strings.TrimSpace(o))
 			}
 		}
-	case "Limit":
-		if len(args) > 0 {
-			if val := strings.TrimSpace(p.extractArg(args[0])); val == "-1" {
-				b.hasLimit = false
-				b.limitExpr = ""
-			} else {
-				b.hasLimit = true
-				b.limitExpr = val
-			}
-		}
-	case "Offset":
-		if len(args) > 0 {
-			if val := strings.TrimSpace(p.extractArg(args[0])); val == "-1" {
-				b.offsetExpr = ""
-			} else {
-				b.offsetExpr = val
-			}
-		}
+	case "Limit", "Offset":
+		b.applyLimitOffsetStep(st.name, args)
 	case "Clauses":
 		for _, a := range args {
-			if lc := parseLockingClause(a); lc != "" {
+			if lc := parseLockingClause(a, p.proc); lc != "" {
 				b.lockingClause = lc
-			} else if ob := parseOrderByClause(a, p.varCtx, p.extractArg); ob != "" {
+			} else if ob := parseOrderByClause(a, p.varCtx, p.extractArg, p.proc); ob != "" {
 				b.orders = append(b.orders, ob)
 			}
 		}
+	}
+}
+
+func (b *readSegmentBuilder) applyLimitOffsetStep(stepName string, args []ast.Expr) {
+	if len(args) == 0 {
+		return
+	}
+	if n, ok := extractConstIntLit(b.p.proc, args[0]); ok && n == -1 {
+		if stepName == "Limit" {
+			b.hasLimit = false
+			b.limitExpr = ""
+		} else {
+			b.offsetExpr = ""
+		}
+		return
+	}
+	val := strings.TrimSpace(b.p.extractArg(args[0]))
+	if stepName == "Limit" {
+		if val == "-1" {
+			b.hasLimit = false
+			b.limitExpr = ""
+		} else {
+			b.hasLimit = true
+			b.limitExpr = val
+		}
+		return
+	}
+	if val == "-1" {
+		b.offsetExpr = ""
+	} else {
+		b.offsetExpr = val
 	}
 }
 
@@ -729,11 +744,11 @@ func (b *readSegmentBuilder) applyJoinStep(stepName string, args []ast.Expr) {
 	if len(args) == 0 {
 		return
 	}
-	if gt := parseGenericJoinTarget(args[0]); gt != nil {
+	if gt := parseGenericJoinTarget(args[0], b.p.proc); gt != nil {
 		b.applyGenericsJoin(gt, args)
 		return
 	}
-	if jStr, ok := extractSQLStringLit(args[0]); ok {
+	if jStr, ok := extractSQLStringLit(args[0], b.p.proc); ok {
 		b.applyStringJoin(stepName, jStr, args[1:])
 	}
 }
@@ -860,7 +875,7 @@ func (b *readSegmentBuilder) applyTerminalMethod() {
 		}
 	case "Pluck":
 		if len(last.call.Args) >= 2 {
-			if col, ok := extractSQLStringLit(last.call.Args[0]); ok {
+			if col, ok := extractSQLStringLit(last.call.Args[0], p.proc); ok {
 				b.selectExpr = strings.TrimSpace(col)
 			}
 		}
@@ -874,7 +889,7 @@ func (b *readSegmentBuilder) applyCountTerminal(last gormChainStep) {
 	if p.isGeneric {
 		col := "*"
 		if len(last.call.Args) >= 2 {
-			if s, ok := extractSQLStringLit(last.call.Args[1]); ok && strings.TrimSpace(s) != "" {
+			if s, ok := extractSQLStringLit(last.call.Args[1], p.proc); ok && strings.TrimSpace(s) != "" {
 				col = strings.TrimSpace(s)
 			}
 		}
@@ -1134,6 +1149,42 @@ func (b *readSegmentBuilder) assembleQuery() *gormParsedQuery {
 	if selectExpr == "" {
 		selectExpr = "*"
 	}
+	whereSQL := formatWhereTerms(b.whereTerms)
+	whereSplitTerms := splitTopLevelBoolTerms(whereSQL)
+
+	singleLineSQL := b.buildSingleLineQuery(selectExpr, whereSQL)
+	isMultiline := b.shouldFormatMultiline(singleLineSQL, whereSplitTerms)
+
+	rawSQL := singleLineSQL
+	if isMultiline {
+		rawSQL = b.buildMultilineQuery(selectExpr, whereSplitTerms)
+	}
+	finalSQL := p.normalizeSQL(rawSQL, false)
+	finalDest := b.destName
+	if finalDest == "" && p.isGeneric {
+		finalDest = p.lhsDestName
+	}
+	if b.seg.terminal.name == "Rows" {
+		return &gormParsedQuery{Kind: gormQueryCursor, SQL: finalSQL, IsMultiline: isMultiline, IsSelect: true, DestName: finalDest}
+	}
+	if b.isInto {
+		return &gormParsedQuery{Kind: gormQuerySelectInto, SQL: finalSQL, IntoVars: b.intoVars, IsMultiline: isMultiline, IsSelect: true, DestName: finalDest}
+	}
+	return &gormParsedQuery{Kind: gormQuerySelectResult, SQL: finalSQL, IsMultiline: isMultiline, IsSelect: true, DestName: finalDest, ResultCols: b.resultCols}
+}
+
+func (b *readSegmentBuilder) shouldFormatMultiline(singleLineSQL string, whereSplitTerms []sqlBoolTerm) bool {
+	if len(b.joins) > 0 || len(whereSplitTerms) > 1 || b.groupBy != "" || len(b.havingClauses) > 0 {
+		return true
+	}
+	totalLen := len(singleLineSQL)
+	if b.isInto && len(b.intoVars) > 0 {
+		totalLen += len(" INTO ") + len(strings.Join(b.intoVars, ", "))
+	}
+	return totalLen > maxSingleLineBuilderSQLLen
+}
+
+func (b *readSegmentBuilder) buildSingleLineQuery(selectExpr, whereSQL string) string {
 	var sb strings.Builder
 	sb.WriteString("SELECT ")
 	if b.distinct {
@@ -1146,9 +1197,9 @@ func (b *readSegmentBuilder) assembleQuery() *gormParsedQuery {
 		sb.WriteString(" ")
 		sb.WriteString(strings.TrimSpace(j))
 	}
-	if len(b.whereTerms) > 0 {
+	if whereSQL != "" {
 		sb.WriteString(" WHERE ")
-		sb.WriteString(formatWhereTerms(b.whereTerms))
+		sb.WriteString(whereSQL)
 	}
 	if b.groupBy != "" {
 		sb.WriteString(" GROUP BY ")
@@ -1162,24 +1213,51 @@ func (b *readSegmentBuilder) assembleQuery() *gormParsedQuery {
 		sb.WriteString(" ORDER BY ")
 		sb.WriteString(strings.Join(b.orders, ", "))
 	}
-	sb.WriteString(p.dialect.limitOffsetClause(b.hasLimit, b.limitExpr, b.offsetExpr))
+	sb.WriteString(b.p.dialect.limitOffsetClause(b.hasLimit, b.limitExpr, b.offsetExpr))
 	if b.lockingClause != "" {
 		sb.WriteString(" ")
 		sb.WriteString(b.lockingClause)
 	}
+	return sb.String()
+}
 
-	finalSQL := p.normalizeSQL(sb.String(), false)
-	finalDest := b.destName
-	if finalDest == "" && p.isGeneric {
-		finalDest = p.lhsDestName
+func (b *readSegmentBuilder) buildMultilineQuery(selectExpr string, whereSplitTerms []sqlBoolTerm) string {
+	var sb strings.Builder
+	sb.WriteString("SELECT ")
+	if b.distinct {
+		sb.WriteString("DISTINCT ")
 	}
-	if b.seg.terminal.name == "Rows" {
-		return &gormParsedQuery{Kind: gormQueryCursor, SQL: finalSQL, IsSelect: true, DestName: finalDest}
+	sb.WriteString(selectExpr)
+	sb.WriteString("\n    FROM ")
+	sb.WriteString(b.tableName)
+	for _, j := range b.joins {
+		sb.WriteString("\n    ")
+		sb.WriteString(strings.TrimSpace(j))
 	}
-	if b.isInto {
-		return &gormParsedQuery{Kind: gormQuerySelectInto, SQL: finalSQL, IntoVars: b.intoVars, IsSelect: true, DestName: finalDest}
+	if len(whereSplitTerms) > 0 {
+		sb.WriteString(formatMultilineClauseTerms("WHERE", whereSplitTerms))
 	}
-	return &gormParsedQuery{Kind: gormQuerySelectResult, SQL: finalSQL, IsSelect: true, DestName: finalDest, ResultCols: b.resultCols}
+	if b.groupBy != "" {
+		sb.WriteString("\n    GROUP BY ")
+		sb.WriteString(b.groupBy)
+	}
+	if len(b.havingClauses) > 0 {
+		havingTerms := splitTopLevelBoolTerms(strings.Join(b.havingClauses, " AND "))
+		sb.WriteString(formatMultilineClauseTerms("HAVING", havingTerms))
+	}
+	if len(b.orders) > 0 {
+		sb.WriteString("\n    ORDER BY ")
+		sb.WriteString(strings.Join(b.orders, ", "))
+	}
+	if limitOffset := strings.TrimSpace(b.p.dialect.limitOffsetClause(b.hasLimit, b.limitExpr, b.offsetExpr)); limitOffset != "" {
+		sb.WriteString("\n    ")
+		sb.WriteString(limitOffset)
+	}
+	if b.lockingClause != "" {
+		sb.WriteString("\n    ")
+		sb.WriteString(b.lockingClause)
+	}
+	return sb.String()
 }
 
 func groupByContainsCol(groupBy string, col string) bool {
@@ -1517,10 +1595,11 @@ func emitMySQLSelectIntoQuery(bodyBuf *bytes.Buffer, query string, outs []string
 		}
 		return
 	}
+	fromIndent := extractFromLineIndent(query, idxFrom)
 	selectPart := strings.TrimSpace(query[:idxFrom])
 	fromPart := strings.TrimSpace(query[idxFrom:])
 	if isMultiline {
-		bodyBuf.WriteString(fmt.Sprintf("%s\nINTO %s\n%s;\n", selectPart, strings.Join(outs, ", "), fromPart))
+		bodyBuf.WriteString(fmt.Sprintf("%s\n%sINTO %s\n%s%s;\n", selectPart, fromIndent, strings.Join(outs, ", "), fromIndent, fromPart))
 	} else {
 		bodyBuf.WriteString(fmt.Sprintf("%s INTO %s %s;\n", selectPart, strings.Join(outs, ", "), fromPart))
 	}
@@ -1533,12 +1612,12 @@ func emitPostgresSelectIntoQuery(bodyBuf *bytes.Buffer, query string, outs []str
 	if len(rowsAffectedVar) > 0 {
 		raVar = rowsAffectedVar[0]
 	}
-	selectPart, fromPart := splitSelectAndFromParts(query)
+	selectPart, fromPart, fromIndent := splitSelectAndFromParts(query)
 	if len(outs) == 0 {
-		emitPostgresBareSelect(bodyBuf, selectPart, fromPart, isMultiline, raVar)
+		emitPostgresBareSelect(bodyBuf, selectPart, fromPart, fromIndent, isMultiline, raVar)
 		return
 	}
-	selectStmt := formatPostgresSelectIntoStmt(selectPart, fromPart, outs, isMultiline)
+	selectStmt := formatPostgresSelectIntoStmt(selectPart, fromPart, fromIndent, outs, isMultiline)
 	bodyBuf.WriteString("DECLARE\n")
 	for i, outVar := range outs {
 		bodyBuf.WriteString(fmt.Sprintf("\t_prev_%d %s%%TYPE := %s;\n", i, outVar, outVar))
@@ -1558,24 +1637,25 @@ func emitPostgresSelectIntoQuery(bodyBuf *bytes.Buffer, query string, outs []str
 	bodyBuf.WriteString("END;\n")
 }
 
-func splitSelectAndFromParts(query string) (string, string) {
+func splitSelectAndFromParts(query string) (string, string, string) {
 	idxFrom := findTopLevelFrom(query)
 	if idxFrom == -1 {
-		return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";")), ""
+		return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(query), ";")), "", ""
 	}
+	fromIndent := extractFromLineIndent(query, idxFrom)
 	selectPart := strings.TrimSpace(query[:idxFrom])
 	fromPart := strings.TrimSpace(query[idxFrom:])
 	if strings.EqualFold(strings.TrimSuffix(fromPart, ";"), "FROM dual") {
 		fromPart = ""
 	}
-	return selectPart, fromPart
+	return selectPart, fromPart, fromIndent
 }
 
-func emitPostgresBareSelect(bodyBuf *bytes.Buffer, selectPart, fromPart string, isMultiline bool, raVar string) {
+func emitPostgresBareSelect(bodyBuf *bytes.Buffer, selectPart, fromPart, fromIndent string, isMultiline bool, raVar string) {
 	if fromPart == "" {
 		bodyBuf.WriteString(fmt.Sprintf("%s;\n", selectPart))
 	} else if isMultiline {
-		bodyBuf.WriteString(fmt.Sprintf("%s\n%s;\n", selectPart, fromPart))
+		bodyBuf.WriteString(fmt.Sprintf("%s\n%s%s;\n", selectPart, fromIndent, fromPart))
 	} else {
 		bodyBuf.WriteString(fmt.Sprintf("%s %s;\n", selectPart, fromPart))
 	}
@@ -1584,16 +1664,16 @@ func emitPostgresBareSelect(bodyBuf *bytes.Buffer, selectPart, fromPart string, 
 	}
 }
 
-func formatPostgresSelectIntoStmt(selectPart, fromPart string, outs []string, isMultiline bool) string {
+func formatPostgresSelectIntoStmt(selectPart, fromPart, fromIndent string, outs []string, isMultiline bool) string {
 	joinedOuts := strings.Join(outs, ", ")
 	if fromPart == "" {
 		if isMultiline {
-			return fmt.Sprintf("%s\nINTO %s;", selectPart, joinedOuts)
+			return fmt.Sprintf("%s\n%sINTO %s;", selectPart, fromIndent, joinedOuts)
 		}
 		return fmt.Sprintf("%s INTO %s;", selectPart, joinedOuts)
 	}
 	if isMultiline {
-		return fmt.Sprintf("%s\nINTO %s\n%s;", selectPart, joinedOuts, fromPart)
+		return fmt.Sprintf("%s\n%sINTO %s\n%s%s;", selectPart, fromIndent, joinedOuts, fromIndent, fromPart)
 	}
 	return fmt.Sprintf("%s INTO %s %s;", selectPart, joinedOuts, fromPart)
 }

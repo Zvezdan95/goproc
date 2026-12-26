@@ -24,6 +24,11 @@ func ToMySQL(proc *parser.Procedure, hash string) (string, error) {
 	return t.transpile(), nil
 }
 
+type mysqlSwitchFrame struct {
+	searched bool
+	tagExpr  string
+}
+
 type mysqlTranspiler struct {
 	proc     *parser.Procedure
 	fn       *ast.FuncDecl
@@ -42,6 +47,7 @@ type mysqlTranspiler struct {
 	paramMap           map[string]bool
 	varSQLTypes        map[string]string
 	declaredVars       map[string]bool
+	usedConstVars      map[string]bool
 	varComments        map[string]string
 	returnFieldTypes   map[string]string
 	topLevelInitedVars map[string]bool
@@ -63,6 +69,7 @@ type mysqlTranspiler struct {
 	loopStack      []loopContext
 	loopSeq        int
 	inSwitchDepth  int
+	switchStack    []mysqlSwitchFrame
 	stmtDepth      int
 	inTxBody       bool
 	hasTransaction bool
@@ -82,6 +89,7 @@ func newMySQLTranspiler(proc *parser.Procedure, fn *ast.FuncDecl, hash string) *
 		paramMap:              make(map[string]bool),
 		varSQLTypes:           make(map[string]string),
 		declaredVars:          make(map[string]bool),
+		usedConstVars:         make(map[string]bool),
 		varComments:           make(map[string]string),
 		returnFieldTypes:      extractReturnStructFieldTypes(proc, "mysql"),
 		cursorQueries:         make(map[string]string),
@@ -97,6 +105,7 @@ func newMySQLTranspiler(proc *parser.Procedure, fn *ast.FuncDecl, hash string) *
 		}
 	}
 	t.extractParams()
+	t.registerProcConsts()
 	t.varCtx = collectProcVarContext(proc, fn, analysis, "mysql")
 	for varName, ls := range t.varCtx.LocalStructs {
 		for _, fi := range ls.Fields {
@@ -277,12 +286,26 @@ func (t *mysqlTranspiler) ensureRowsAffectedVar(raFlat string) string {
 	return "v_" + raFlat
 }
 
+func (t *mysqlTranspiler) registerProcConsts() {
+	if t.proc == nil {
+		return
+	}
+	for _, ci := range t.proc.UsedConsts {
+		t.declaredVars[ci.Name] = true
+		t.varSQLTypes[ci.Name] = resolveConstSQLType(ci, "mysql")
+	}
+}
+
 func (t *mysqlTranspiler) extractArg(expr ast.Expr) string {
 	if expr == nil {
 		return "''"
 	}
 	switch e := expr.(type) {
 	case *ast.Ident:
+		if isProcConst(t.proc, e.Name) {
+			t.usedConstVars[e.Name] = true
+			return "v_" + e.Name
+		}
 		return resolveIdentSQL(e.Name, t.localVarMap, t.paramMap, t.dialect)
 	case *ast.BasicLit:
 		if strings.HasPrefix(e.Value, "`") {
@@ -391,11 +414,10 @@ func (t *mysqlTranspiler) extractSprintfCall(e *ast.CallExpr) (string, bool) {
 	if !ok || sel.Sel.Name != "Sprintf" || len(e.Args) < 1 {
 		return "", false
 	}
-	lit, ok := e.Args[0].(*ast.BasicLit)
+	format, ok := extractSQLStringLit(e.Args[0], t.proc)
 	if !ok {
 		return "", false
 	}
-	format := strings.Trim(lit.Value, "\"")
 	strArgs := make([]string, 0, len(e.Args)-1)
 	for i := 1; i < len(e.Args); i++ {
 		strArgs = append(strArgs, t.extractArg(e.Args[i]))
@@ -586,11 +608,10 @@ func (t *mysqlTranspiler) emitSelectInto(call *ast.CallExpr) bool {
 	if len(call.Args) < 2 {
 		return false
 	}
-	queryLit, ok := call.Args[1].(*ast.BasicLit)
+	rawQuery, ok := extractSQLStringLit(call.Args[1], t.proc)
 	if !ok {
 		return false
 	}
-	rawQuery := strings.Trim(queryLit.Value, "`\"")
 	isMultiline := strings.Contains(rawQuery, "\n")
 	query := normalizeQueryForMySQL(rawQuery)
 	if isMultiline {
@@ -976,7 +997,7 @@ func (t *mysqlTranspiler) resolveSelectorAssignLHS(sel *ast.SelectorExpr, s *ast
 		if len(s.Rhs) > 0 {
 			recordStructFieldAssign(t.varCtx, xId.Name, ls, fieldName, s.Rhs[0], t.extractArg)
 			if _, pkGo := primaryKeyColumn(ls, false); pkGo == fieldName {
-				if isZeroLitExpr(s.Rhs[0]) {
+				if isZeroLitExpr(s.Rhs[0], t.proc) {
 					delete(t.varCtx.StructPKInit, xId.Name)
 				} else {
 					t.varCtx.StructPKInit[xId.Name] = t.extractArg(s.Rhs[0])
@@ -1165,12 +1186,38 @@ func (t *mysqlTranspiler) emitBranchStmt(s *ast.BranchStmt) {
 	}
 }
 
+func switchNeedsSearchedCase(s *ast.SwitchStmt) bool {
+	if s.Tag == nil {
+		return true
+	}
+	if s.Body == nil {
+		return false
+	}
+	for _, st := range s.Body.List {
+		if cc, ok := st.(*ast.CaseClause); ok && len(cc.List) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *mysqlTranspiler) emitSwitchStmt(s *ast.SwitchStmt) {
 	t.inSwitchDepth++
 	t.stmtDepth++
-	t.bodyBuf.WriteString(fmt.Sprintf("CASE %s\n", t.extractArg(s.Tag)))
+	searched := switchNeedsSearchedCase(s)
+	tagSQL := ""
+	if s.Tag != nil {
+		tagSQL = t.extractArg(s.Tag)
+	}
+	t.switchStack = append(t.switchStack, mysqlSwitchFrame{searched: searched, tagExpr: tagSQL})
+	if searched {
+		t.bodyBuf.WriteString("CASE\n")
+	} else {
+		t.bodyBuf.WriteString(fmt.Sprintf("CASE %s\n", tagSQL))
+	}
 	t.walkStmt(s.Body)
 	t.bodyBuf.WriteString("END CASE;\n")
+	t.switchStack = t.switchStack[:len(t.switchStack)-1]
 	t.stmtDepth--
 	t.inSwitchDepth--
 }
@@ -1181,13 +1228,30 @@ func (t *mysqlTranspiler) emitCaseClause(s *ast.CaseClause) {
 		for _, expr := range s.List {
 			conds = append(conds, t.extractArg(expr))
 		}
-		t.bodyBuf.WriteString(fmt.Sprintf("WHEN %s THEN\n", strings.Join(conds, ", ")))
+		t.bodyBuf.WriteString(fmt.Sprintf("WHEN %s THEN\n", t.formatCaseWhenExpr(conds)))
 	} else {
 		t.bodyBuf.WriteString("ELSE\n")
 	}
 	for _, stmt := range s.Body {
 		t.walkStmt(stmt)
 	}
+}
+
+func (t *mysqlTranspiler) formatCaseWhenExpr(conds []string) string {
+	if len(t.switchStack) == 0 {
+		return strings.Join(conds, ", ")
+	}
+	top := t.switchStack[len(t.switchStack)-1]
+	if !top.searched {
+		return strings.Join(conds, ", ")
+	}
+	if top.tagExpr == "" {
+		return strings.Join(conds, " OR ")
+	}
+	if len(conds) > 1 {
+		return fmt.Sprintf("%s IN (%s)", top.tagExpr, strings.Join(conds, ", "))
+	}
+	return fmt.Sprintf("%s = %s", top.tagExpr, conds[0])
 }
 
 func (t *mysqlTranspiler) emitIfStmt(s *ast.IfStmt) {
@@ -1267,6 +1331,10 @@ func (t *mysqlTranspiler) emitSignalErrorCall(expr ast.Expr) bool {
 	if (sel.Sel.Name == "New" || sel.Sel.Name == "Errorf") && len(call.Args) > 0 {
 		if lit, ok := call.Args[0].(*ast.BasicLit); ok {
 			t.bodyBuf.WriteString(fmt.Sprintf("SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = %s;\n", lit.Value))
+			return true
+		}
+		if id, ok := call.Args[0].(*ast.Ident); ok && isProcConst(t.proc, id.Name) {
+			t.bodyBuf.WriteString(fmt.Sprintf("SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = %s;\n", t.extractArg(call.Args[0])))
 			return true
 		}
 	}
@@ -1484,6 +1552,9 @@ func (t *mysqlTranspiler) assembleOutput() string {
 		beginHeader, endFooter = "proc: BEGIN", "END proc;"
 	}
 	finalBuf.WriteString(fmt.Sprintf("CREATE PROCEDURE %s(%s)\n%s\n", t.funcName, strings.Join(t.params, ", "), beginHeader))
+	if constDecls := formatMySQLConstDecls(t.proc, t.varSQLTypes, t.usedConstVars); constDecls != "" {
+		finalBuf.WriteString(constDecls)
+	}
 	if t.declsBuf.Len() > 0 {
 		finalBuf.WriteString(t.declsBuf.String())
 	}
@@ -1528,7 +1599,8 @@ func formatSQL(sql string) string {
 		content := strings.TrimRight(line, " \t\r")
 		formatted = append(formatted, strings.Repeat("\t", currentIndent)+content)
 
-		if strings.HasPrefix(trimmed, "BEGIN") || strings.HasPrefix(trimmed, "proc: BEGIN") || strings.HasPrefix(trimmed, "IF ") || strings.HasPrefix(trimmed, "WHILE ") || (strings.Contains(trimmed, ": WHILE ") && strings.HasSuffix(trimmed, " DO")) || strings.HasSuffix(trimmed, " LOOP") || trimmed == "LOOP" || strings.HasPrefix(trimmed, "CASE ") || trimmed == "ELSE" || isWhenThen || strings.HasPrefix(trimmed, "ELSEIF ") {
+		isCaseStart := trimmed == "CASE" || (strings.HasPrefix(trimmed, "CASE ") && !strings.Contains(trimmed, " END"))
+		if strings.HasPrefix(trimmed, "BEGIN") || strings.HasPrefix(trimmed, "proc: BEGIN") || strings.HasPrefix(trimmed, "IF ") || strings.HasPrefix(trimmed, "WHILE ") || (strings.Contains(trimmed, ": WHILE ") && strings.HasSuffix(trimmed, " DO")) || strings.HasSuffix(trimmed, " LOOP") || trimmed == "LOOP" || isCaseStart || trimmed == "ELSE" || isWhenThen || strings.HasPrefix(trimmed, "ELSEIF ") {
 			indent = currentIndent + 1
 		}
 		if isBlockEnd {

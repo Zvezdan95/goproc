@@ -1,5 +1,5 @@
 CREATE OR REPLACE FUNCTION
-listcompanyusersandorders_d1349ede(p_companyID BIGINT, p_minAmount NUMERIC)
+listcompanyusersandorders_7bed380e(p_companyID BIGINT, p_minAmount NUMERIC)
 RETURNS JSONB
 LANGUAGE plpgsql AS $$
 #variable_conflict use_variable

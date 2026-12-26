@@ -1,5 +1,5 @@
 CREATE OR REPLACE FUNCTION
-getdashboardsummaries_cc5a964f(p_companyID BIGINT)
+getdashboardsummaries_9774c067(p_companyID BIGINT)
 RETURNS TABLE(_r0_active_users BIGINT, _r0_top_role TEXT, _r1_order_count BIGINT, _r1_total_revenue NUMERIC)
 LANGUAGE plpgsql AS $$
 #variable_conflict use_column
@@ -16,7 +16,11 @@ BEGIN
 		_prev_0 v_sumA_ActiveUsers%TYPE := v_sumA_ActiveUsers;
 		_prev_1 v_sumA_TopRole%TYPE := v_sumA_TopRole;
 	BEGIN
-			SELECT COUNT(*) AS active_users, COALESCE(MAX(role), '') AS top_role INTO v_sumA_ActiveUsers, v_sumA_TopRole FROM users WHERE company_id = p_companyID AND deleted_at IS NULL;
+			SELECT COUNT(*) AS active_users, COALESCE(MAX(role), '') AS top_role
+			    INTO v_sumA_ActiveUsers, v_sumA_TopRole
+			    FROM users
+			    WHERE company_id = p_companyID
+			      AND deleted_at IS NULL;
 			IF NOT FOUND THEN
 					v_sumA_ActiveUsers := _prev_0;
 					v_sumA_TopRole := _prev_1;
@@ -26,7 +30,9 @@ BEGIN
 		_prev_0 v_sumB_OrderCount%TYPE := v_sumB_OrderCount;
 		_prev_1 v_sumB_TotalRevenue%TYPE := v_sumB_TotalRevenue;
 	BEGIN
-			SELECT COUNT(*) AS order_count, COALESCE(SUM(amount), 0) AS total_revenue INTO v_sumB_OrderCount, v_sumB_TotalRevenue FROM orders;
+			SELECT COUNT(*) AS order_count, COALESCE(SUM(amount), 0) AS total_revenue
+			    INTO v_sumB_OrderCount, v_sumB_TotalRevenue
+			    FROM orders;
 			IF NOT FOUND THEN
 					v_sumB_OrderCount := _prev_0;
 					v_sumB_TotalRevenue := _prev_1;
