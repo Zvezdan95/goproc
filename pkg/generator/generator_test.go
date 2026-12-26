@@ -64,7 +64,7 @@ func SimpleProc(ctx context.Context, id int64) error { return nil }
 	if !strings.Contains(str, "SimpleProc(ctx context.Context, id int64) error") {
 		t.Errorf("Expected interface signature missing. Got:\n%s", str)
 	}
-	if !strings.Contains(str, "p.db.WithContext(ctx).Exec(\"CALL simpleproc_12345678(?)\", id).Error") {
+	if !strings.Contains(str, "p.db.WithContext(ctx).Exec(\"CALL SimpleProc_12345678(?)\", id).Error") {
 		t.Errorf("Expected Exec call missing in generated code. Got:\n%s", str)
 	}
 	if !strings.Contains(str, "return err") {
@@ -120,7 +120,7 @@ func MultiProc(ctx context.Context, id int64) (Res1, Res2, error) { return Res1{
 	if !strings.Contains(str, "MultiProc(ctx context.Context, id int64) (procedures.Res1, procedures.Res2, error)") {
 		t.Errorf("Expected multi-result signature missing. Got:\n%s", str)
 	}
-	if !strings.Contains(str, "rows, err := p.db.WithContext(ctx).Raw(\"CALL multiproc_87654321(?)\", id).Rows()") {
+	if !strings.Contains(str, "rows, err := p.db.WithContext(ctx).Raw(\"CALL MultiProc_87654321(?)\", id).Rows()") {
 		t.Errorf("Expected Rows call missing. Got:\n%s", str)
 	}
 	if !strings.Contains(str, "rows.NextResultSet()") {
@@ -158,7 +158,7 @@ func SingleProc(ctx context.Context, id int64) (Res1, error) { return Res1{}, ni
 		t.Fatalf("GenerateCode failed: %v", err)
 	}
 	str := string(src)
-	if !strings.Contains(str, "gormproc.Scan(p.db.WithContext(ctx).Raw(\"SELECT * FROM singleproc_11223344(?)\", id), &result)") {
+	if !strings.Contains(str, "gormproc.Scan(p.db.WithContext(ctx).Raw(\"SELECT * FROM SingleProc_11223344(?)\", id), &result)") {
 		t.Errorf("Expected gormproc.Scan in Postgres single-struct branch. Got:\n%s", str)
 	}
 }
@@ -192,7 +192,7 @@ func NoCtxProc(id int64) error { return nil }
 	if !strings.Contains(sMy, "package db_procs") {
 		t.Errorf("expected sanitized package db_procs, got:\n%s", sMy)
 	}
-	if !strings.Contains(sMy, `p.db.WithContext(c).Raw("CALL customctxproc_aaaa1111(?)", id).Scan(&result).Error`) {
+	if !strings.Contains(sMy, `p.db.WithContext(c).Raw("CALL CustomCtxProc_aaaa1111(?)", id).Scan(&result).Error`) {
 		t.Errorf("expected custom context param `c` and direct mysql branch, got:\n%s", sMy)
 	}
 	if strings.Contains(sMy, ".postgres.sql") || strings.Contains(sMy, "PostgresSQL:") {
@@ -217,7 +217,7 @@ func NoCtxProc(id int64) error { return nil }
 	if strings.Contains(sPG, `"context"`) {
 		t.Errorf("context-less procedures must not import context, got:\n%s", sPG)
 	}
-	if !strings.Contains(sPG, `p.db.Exec("CALL noctxproc_bbbb2222(?)", id).Error`) {
+	if !strings.Contains(sPG, `p.db.Exec("CALL NoCtxProc_bbbb2222(?)", id).Error`) {
 		t.Errorf("expected p.db.Exec without WithContext, got:\n%s", sPG)
 	}
 	if strings.Contains(sPG, ".mysql.sql") || strings.Contains(sPG, "MySQLSQL:") {
@@ -304,17 +304,17 @@ func InOutProc(ctx context.Context, id int64, countOut *int64, readOnlyNote *str
 	s := string(src)
 	mustContain := []string{
 		// Mode A + Schema + CustomSQLName:
-		`gormproc.ScanMultiRow(p.db.WithContext(ctx).Raw("SELECT * FROM billing.fetchaccountpair_1111aaaa(?)", id), &result1, &result2)`,
-		`p.db.WithContext(ctx).Raw("CALL billing.fetchaccountpair_1111aaaa(?)", id).Rows()`,
-		`//go:embed billing_fetchaccountpair.postgres.sql`,
-		`//go:embed billing_fetchaccountpair.mysql.sql`,
+		`gormproc.ScanMultiRow(p.db.WithContext(ctx).Raw("SELECT * FROM billing.FetchAccountPair_1111aaaa(?)", id), &result1, &result2)`,
+		`p.db.WithContext(ctx).Raw("CALL billing.FetchAccountPair_1111aaaa(?)", id).Rows()`,
+		`//go:embed billing_FetchAccountPair.postgres.sql`,
+		`//go:embed billing_FetchAccountPair.mysql.sql`,
 		`Schema:      "billing",`,
-		`BaseName:    "fetchaccountpair",`,
-		`FullName:    "billing.fetchaccountpair_1111aaaa",`,
+		`BaseName:    "FetchAccountPair",`,
+		`FullName:    "billing.FetchAccountPair_1111aaaa",`,
 		// Mode B (JSONB envelope):
-		`gormproc.ScanMultiJSON(p.db.WithContext(ctx).Raw("SELECT modebproc_2222bbbb(?)", id), &result1, &result2)`,
+		`gormproc.ScanMultiJSON(p.db.WithContext(ctx).Raw("SELECT ModeBProc_2222bbbb(?)", id), &result1, &result2)`,
 		// Top-level INOUT pointer param (index 1 is countOut; index 2 readOnlyNote is NOT mutated!):
-		`gormproc.CallInOut(p.db.WithContext(ctx), "inoutproc_3333cccc", []any{id, countOut, readOnlyNote}, []int{1})`,
+		`gormproc.CallInOut(p.db.WithContext(ctx), "InOutProc_3333cccc", []any{id, countOut, readOnlyNote}, []int{1})`,
 	}
 	for _, want := range mustContain {
 		if !strings.Contains(s, want) {

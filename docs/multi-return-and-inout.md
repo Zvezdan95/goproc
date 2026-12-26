@@ -177,10 +177,10 @@ func (s *QueryDocsService) SyncCompanyQuotaInOut(
 }
 ```
 
-**Generated MySQL (`billing_synccompanyquota.mysql.sql`):**
+**Generated MySQL (`billing_SyncCompanyQuota.mysql.sql`):**
 
 ```sql
-CREATE PROCEDURE billing.synccompanyquota_80943f52(
+CREATE PROCEDURE billing.SyncCompanyQuota_6c6ff3e1(
 	IN p_companyID BIGINT,
 	IN p_bonus BIGINT,
 	INOUT p_runningTotal BIGINT,
@@ -193,11 +193,11 @@ BEGIN
 END;
 ```
 
-**Generated PostgreSQL (`billing_synccompanyquota.postgres.sql`):**
+**Generated PostgreSQL (`billing_SyncCompanyQuota.postgres.sql`):**
 
 ```sql
 CREATE OR REPLACE PROCEDURE
-billing.synccompanyquota_80943f52(
+billing.SyncCompanyQuota_6c6ff3e1(
 	p_companyID BIGINT,
 	p_bonus BIGINT,
 	INOUT p_runningTotal BIGINT,

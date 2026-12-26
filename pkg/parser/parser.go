@@ -88,15 +88,15 @@ func IsValidSQLIdent(s string) bool {
 	return true
 }
 
-// SQLBaseName returns the lowercased SQL procedure base name (using CustomSQLName if specified, else Name).
+// SQLBaseName returns the SQL procedure base name preserving exact casing (using CustomSQLName if specified, else Name).
 func (p *Procedure) SQLBaseName() string {
 	if p == nil {
 		return ""
 	}
 	if p.CustomSQLName != "" {
-		return strings.ToLower(p.CustomSQLName)
+		return p.CustomSQLName
 	}
-	return strings.ToLower(p.Name)
+	return p.Name
 }
 
 // SQLFullName returns the schema-qualified (if Schema != "") versioned SQL identifier `<schema>.<basename>_<hash>`.
@@ -118,7 +118,7 @@ func (p *Procedure) SQLFileBase() string {
 	}
 	base := p.SQLBaseName()
 	if p.Schema != "" {
-		return strings.ToLower(p.Schema) + "_" + base
+		return p.Schema + "_" + base
 	}
 	return base
 }

@@ -620,3 +620,57 @@ func (s *EdgeConstSvc) ConstEdgeCases(ctx context.Context, code int64) (int64, e
 		t.Errorf("Postgres must not collide case-insensitively with v_status.\nGot:\n%s", pgSQL)
 	}
 }
+
+func TestPreserveProcedureNameCasing(t *testing.T) {
+	src := `package testcasing
+
+import (
+	"context"
+
+	"gorm.io/gorm"
+)
+
+type Svc struct {
+	db *gorm.DB
+}
+
+//gorm:procedure
+func (s *Svc) SOME_PROC(ctx context.Context, id int64) error {
+	return s.db.Exec("UPDATE items SET active = 1 WHERE id = ?", id).Error
+}
+`
+	procs, err := parser.ParseSource(map[string]string{"proc.go": src})
+	if err != nil {
+		t.Fatalf("ParseSource failed: %v", err)
+	}
+	if len(procs) != 1 {
+		t.Fatalf("expected 1 proc, got %d", len(procs))
+	}
+	p := procs[0]
+	if err := parser.Validate(p); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+	if p.SQLBaseName() != "SOME_PROC" {
+		t.Errorf("SQLBaseName = %q, want SOME_PROC", p.SQLBaseName())
+	}
+	if p.SQLFileBase() != "SOME_PROC" {
+		t.Errorf("SQLFileBase = %q, want SOME_PROC", p.SQLFileBase())
+	}
+	if p.SQLFullName("abcd1234") != "SOME_PROC_abcd1234" {
+		t.Errorf("SQLFullName = %q, want SOME_PROC_abcd1234", p.SQLFullName("abcd1234"))
+	}
+	mySQL, err := ToMySQL(p, "abcd1234")
+	if err != nil {
+		t.Fatalf("ToMySQL failed: %v", err)
+	}
+	if !strings.Contains(mySQL, "CREATE PROCEDURE SOME_PROC_abcd1234(") {
+		t.Errorf("MySQL did not preserve SOME_PROC casing:\n%s", mySQL)
+	}
+	pgSQL, err := ToPostgres(p, "abcd1234")
+	if err != nil {
+		t.Fatalf("ToPostgres failed: %v", err)
+	}
+	if !strings.Contains(pgSQL, "CREATE OR REPLACE PROCEDURE\nSOME_PROC_abcd1234(") {
+		t.Errorf("Postgres did not preserve SOME_PROC casing:\n%s", pgSQL)
+	}
+}

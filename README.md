@@ -84,8 +84,8 @@ gormproc -dir ./procedures -out ./gen/procedures.go
 ```
 
 This generates:
-- `gen/processbilling.mysql.sql`
-- `gen/processbilling.postgres.sql`
+- `gen/ProcessBilling.mysql.sql`
+- `gen/ProcessBilling.postgres.sql`
 - `gen/procedures.go` containing `gen.Procedures`, `gen.NewProcedures(db)`, and `gen.RegisteredProcedures`
 
 ### 3. Migrate and call from Go

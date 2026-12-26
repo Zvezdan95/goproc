@@ -37,7 +37,7 @@ func TestTranspilers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ToPostgres(ProcessBilling) failed: %v", err)
 	}
-	if !strings.Contains(pgBilling, "processbilling_testhash(p_userID BIGINT, p_amount NUMERIC)") {
+	if !strings.Contains(pgBilling, "ProcessBilling_testhash(p_userID BIGINT, p_amount NUMERIC)") {
 		t.Errorf("Postgres signature mismatch. Got:\n%s", pgBilling)
 	}
 	if !strings.Contains(pgBilling, "RAISE EXCEPTION 'amount must be greater than zero'") {
@@ -51,7 +51,7 @@ func TestTranspilers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ToMySQL(ProcessBilling) failed: %v", err)
 	}
-	if !strings.Contains(myBilling, "CREATE PROCEDURE processbilling_testhash(IN p_userID BIGINT, IN p_amount DOUBLE)") {
+	if !strings.Contains(myBilling, "CREATE PROCEDURE ProcessBilling_testhash(IN p_userID BIGINT, IN p_amount DOUBLE)") {
 		t.Errorf("MySQL signature mismatch. Got:\n%s", myBilling)
 	}
 	if !strings.Contains(myBilling, "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = \"amount must be greater than zero\"") {
@@ -696,7 +696,7 @@ func (s *GameService) SettleBatch(ctx context.Context, userID int64, payload gor
 		t.Fatalf("ToPostgres failed: %v", err)
 	}
 	// 5. Postgres FUNCTION + RETURNS TABLE + RETURN QUERY + dialect normalization
-	if !strings.Contains(pgSQL, "CREATE OR REPLACE FUNCTION\nsettlebatch_abcd1234(p_userID BIGINT, p_payload TEXT, p_stake NUMERIC, p_count BIGINT)\nRETURNS TABLE(FinalBalance NUMERIC, Processed BIGINT)") {
+	if !strings.Contains(pgSQL, "CREATE OR REPLACE FUNCTION\nSettleBatch_abcd1234(p_userID BIGINT, p_payload TEXT, p_stake NUMERIC, p_count BIGINT)\nRETURNS TABLE(FinalBalance NUMERIC, Processed BIGINT)") {
 		t.Errorf("Postgres missing FUNCTION ... RETURNS TABLE header. Got:\n%s", pgSQL)
 	}
 	if !strings.Contains(pgSQL, "COALESCE(balance, 0)") || !strings.Contains(pgSQL, "(CASE WHEN balance > 0 THEN balance ELSE 0 END)") {
@@ -1627,7 +1627,7 @@ func (s *LoopSvc) ListAddedItems(ctx context.Context, i_id uint32) ([]AddItemRes
 		t.Errorf("MySQL should not declare unused v_tx for *gorm.DB:\n%s", mySub)
 	}
 	for _, want := range []string{
-		"CREATE PROCEDURE subordercheck_s1(IN p_i_templateId BIGINT, IN p_i_tier_name_old TEXT, INOUT p_io_errors JSON, OUT p_o_status BIGINT)",
+		"CREATE PROCEDURE SubOrderCheck_s1(IN p_i_templateId BIGINT, IN p_i_tier_name_old TEXT, INOUT p_io_errors JSON, OUT p_o_status BIGINT)",
 		"DECLARE v_m_previousUpper DECIMAL(65,18);",
 		"DECLARE v_m_plus DECIMAL(65,18) DEFAULT 0.000000000000000001;",
 		"DECLARE v_cConst_Limit BIGINT DEFAULT 100;",
@@ -1652,7 +1652,7 @@ func (s *LoopSvc) ListAddedItems(ctx context.Context, i_id uint32) ([]AddItemRes
 		t.Errorf("Postgres should not declare unused v_tx for *gorm.DB:\n%s", pgSub)
 	}
 	for _, want := range []string{
-		"subordercheck_s1(p_i_templateId BIGINT, p_i_tier_name_old TEXT, INOUT p_io_errors TEXT, INOUT p_o_status BIGINT)",
+		"SubOrderCheck_s1(p_i_templateId BIGINT, p_i_tier_name_old TEXT, INOUT p_io_errors TEXT, INOUT p_o_status BIGINT)",
 		"v_m_previousUpper NUMERIC;",
 		"RAISE EXCEPTION 'type is ''include'', but empty' USING ERRCODE = '45000';",
 		"CONCAT('type ''fixed'' limit ', v_cConst_Limit, ' prev ', COALESCE((v_m_previousUpper)::text, '<NULL>'))",

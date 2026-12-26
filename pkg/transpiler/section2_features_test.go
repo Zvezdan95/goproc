@@ -971,8 +971,8 @@ func (s *Svc) RefreshMetrics(ctx context.Context) error {
 	if err != nil {
 		t.Fatalf("ToPostgres failed: %v", err)
 	}
-	wantFullInv := "billing.processinvoice_" + hashInv
-	wantFileInv := "billing_processinvoice"
+	wantFullInv := "billing.ProcessInvoice_" + hashInv
+	wantFileInv := "billing_ProcessInvoice"
 	if inv.SQLFullName(hashInv) != wantFullInv {
 		t.Errorf("SQLFullName = %q, want %q", inv.SQLFullName(hashInv), wantFullInv)
 	}
@@ -999,7 +999,7 @@ func (s *Svc) RefreshMetrics(ctx context.Context) error {
 	if err != nil {
 		t.Fatalf("ToPostgres failed: %v", err)
 	}
-	wantFullRef := "analytics.refreshmetrics_" + hashRef
+	wantFullRef := "analytics.RefreshMetrics_" + hashRef
 	if !strings.Contains(myRef, "CREATE PROCEDURE "+wantFullRef+"(") {
 		t.Errorf("MySQL missing %s:\n%s", wantFullRef, myRef)
 	}
@@ -1084,7 +1084,7 @@ func (s *Svc) FetchOwnerAndBumpVisits(ctx context.Context, accID uint, visits *i
 		}
 
 		for _, wantPG := range []string{
-			"CREATE OR REPLACE PROCEDURE\naccumulatestats_s2io1(",
+			"CREATE OR REPLACE PROCEDURE\nAccumulateStats_s2io1(",
 			"INOUT p_runningTotal BIGINT, INOUT p_matchedUsers BIGINT, INOUT p_latestOwner TEXT, p_readOnlyNote TEXT)",
 			"p_runningTotal := p_runningTotal + (10);",
 			"p_runningTotal := p_runningTotal + 1;",
