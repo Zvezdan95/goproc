@@ -10,7 +10,7 @@ Stored procedures eliminate network round-trips and keep transactional logic clo
 
 `gormproc` compiles a strictly validated, SQL-transpilable subset of Go into:
 
-1. **Content-hashed SQL stored procedures** (`<name>_<hash>.mysql.sql` and `<name>_<hash>.postgres.sql`) for zero-downtime rolling deploys.
+1. **Stable SQL files on disk** (`<name>.mysql.sql` and `<name>.postgres.sql`, overwritten in place for clean Git diffs) containing **content-hashed SQL stored procedure names** (`<name>_<hash>`) for zero-downtime rolling deploys.
 2. **A type-safe Go client wrapper** (`gen.Procedures` / `gen.NewProcedures(db)`) with `//go:embed`-bundled SQL and automatic dialect routing.
 3. **Runtime migration and lifecycle helpers** (`gormproc.AutoMigrate`, `gormproc.PruneProceduresWithOptions`) backed by a `gorm_procedure_registry` table.
 
@@ -84,8 +84,8 @@ gormproc -dir ./procedures -out ./gen/procedures.go
 ```
 
 This generates:
-- `gen/processbilling_<hash>.mysql.sql`
-- `gen/processbilling_<hash>.postgres.sql`
+- `gen/processbilling.mysql.sql`
+- `gen/processbilling.postgres.sql`
 - `gen/procedures.go` containing `gen.Procedures`, `gen.NewProcedures(db)`, and `gen.RegisteredProcedures`
 
 ### 3. Migrate and call from Go

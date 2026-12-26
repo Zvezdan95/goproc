@@ -143,8 +143,8 @@ func TestCLISchemaFlagAndAnnotationOverride(t *testing.T) {
 	if !strings.Contains(code, `Schema:      "billing",`) {
 		t.Errorf("expected Schema: \"billing\" in RegisteredProcedures, got:\n%s", code[:min(len(code), 800)])
 	}
-	if !strings.Contains(code, "//go:embed billing_") {
-		t.Errorf("expected //go:embed billing_<name>_<hash> in generated file")
+	if !strings.Contains(code, "//go:embed billing_processbilling.postgres.sql") {
+		t.Errorf("expected hash-free //go:embed billing_processbilling.postgres.sql in generated file")
 	}
 
 	entries, err := os.ReadDir(outDir)
@@ -153,18 +153,18 @@ func TestCLISchemaFlagAndAnnotationOverride(t *testing.T) {
 	}
 	foundPrefixedSQL := false
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "billing_") && strings.HasSuffix(e.Name(), ".postgres.sql") {
+		if e.Name() == "billing_processbilling.postgres.sql" {
 			foundPrefixedSQL = true
 			sqlBytes, err := os.ReadFile(filepath.Join(outDir, e.Name()))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(sqlBytes), "billing.") {
-				t.Errorf("expected schema-qualified billing.<proc> in %s:\n%s", e.Name(), string(sqlBytes))
+			if !strings.Contains(string(sqlBytes), "billing.processbilling_") {
+				t.Errorf("expected schema-qualified hashed billing.processbilling_<hash> in %s:\n%s", e.Name(), string(sqlBytes))
 			}
 		}
 	}
 	if !foundPrefixedSQL {
-		t.Errorf("expected billing_*.postgres.sql files in %s", outDir)
+		t.Errorf("expected hash-free billing_processbilling.postgres.sql in %s", outDir)
 	}
 }

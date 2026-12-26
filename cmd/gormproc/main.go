@@ -175,7 +175,7 @@ func writeGeneratedOutputs(outDir string, generated []generator.GeneratedProc, c
 
 	keepFiles := make(map[string]bool)
 	for _, p := range generated {
-		fileBase := p.Proc.SQLFileBase(p.Hash)
+		fileBase := p.Proc.SQLFileBase()
 		if cfg.includePG {
 			pgName := fileBase + ".postgres.sql"
 			keepFiles[pgName] = true

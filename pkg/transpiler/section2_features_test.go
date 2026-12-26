@@ -972,12 +972,12 @@ func (s *Svc) RefreshMetrics(ctx context.Context) error {
 		t.Fatalf("ToPostgres failed: %v", err)
 	}
 	wantFullInv := "billing.processinvoice_" + hashInv
-	wantFileInv := "billing_processinvoice_" + hashInv
+	wantFileInv := "billing_processinvoice"
 	if inv.SQLFullName(hashInv) != wantFullInv {
 		t.Errorf("SQLFullName = %q, want %q", inv.SQLFullName(hashInv), wantFullInv)
 	}
-	if inv.SQLFileBase(hashInv) != wantFileInv {
-		t.Errorf("SQLFileBase = %q, want %q", inv.SQLFileBase(hashInv), wantFileInv)
+	if inv.SQLFileBase() != wantFileInv {
+		t.Errorf("SQLFileBase = %q, want %q", inv.SQLFileBase(), wantFileInv)
 	}
 	if !strings.Contains(myInv, "CREATE PROCEDURE "+wantFullInv+"(") {
 		t.Errorf("MySQL missing schema-qualified CREATE PROCEDURE %s:\n%s", wantFullInv, myInv)

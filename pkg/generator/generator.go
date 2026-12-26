@@ -530,7 +530,7 @@ func (g *codeGenerator) writeEmbedsAndRegistry() {
 	includeMySQL := g.dialect.includeMySQL()
 
 	for _, p := range g.procs {
-		fileBase := p.Proc.SQLFileBase(p.Hash)
+		fileBase := p.Proc.SQLFileBase()
 		if includePG {
 			fmt.Fprintf(&g.buf, "//go:embed %s.postgres.sql\n", fileBase)
 			fmt.Fprintf(&g.buf, "var sql_%s_pg string\n\n", fileBase)
@@ -543,7 +543,7 @@ func (g *codeGenerator) writeEmbedsAndRegistry() {
 
 	g.buf.WriteString("var RegisteredProcedures = []gormproc.ProcedureMeta{\n")
 	for _, p := range g.procs {
-		fileBase := p.Proc.SQLFileBase(p.Hash)
+		fileBase := p.Proc.SQLFileBase()
 		g.buf.WriteString("\t{\n")
 		if p.Proc.Schema != "" {
 			fmt.Fprintf(&g.buf, "\t\tSchema: \"%s\",\n", p.Proc.Schema)

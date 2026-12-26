@@ -226,253 +226,253 @@ func (p *gormProcedures) SyncCompanyQuotaInOut(ctx context.Context, companyID ui
 	return err
 }
 
-//go:embed processbilling_8c5cadb1.postgres.sql
-var sql_processbilling_8c5cadb1_pg string
+//go:embed processbilling.postgres.sql
+var sql_processbilling_pg string
 
-//go:embed processbilling_8c5cadb1.mysql.sql
-var sql_processbilling_8c5cadb1_my string
+//go:embed processbilling.mysql.sql
+var sql_processbilling_my string
 
-//go:embed complexformattest_82ef5920.postgres.sql
-var sql_complexformattest_82ef5920_pg string
+//go:embed complexformattest.postgres.sql
+var sql_complexformattest_pg string
 
-//go:embed complexformattest_82ef5920.mysql.sql
-var sql_complexformattest_82ef5920_my string
+//go:embed complexformattest.mysql.sql
+var sql_complexformattest_my string
 
-//go:embed updateuserstatus_1b4fd0e5.postgres.sql
-var sql_updateuserstatus_1b4fd0e5_pg string
+//go:embed updateuserstatus.postgres.sql
+var sql_updateuserstatus_pg string
 
-//go:embed updateuserstatus_1b4fd0e5.mysql.sql
-var sql_updateuserstatus_1b4fd0e5_my string
+//go:embed updateuserstatus.mysql.sql
+var sql_updateuserstatus_my string
 
-//go:embed transferfunds_ebf51bb9.postgres.sql
-var sql_transferfunds_ebf51bb9_pg string
+//go:embed transferfunds.postgres.sql
+var sql_transferfunds_pg string
 
-//go:embed transferfunds_ebf51bb9.mysql.sql
-var sql_transferfunds_ebf51bb9_my string
+//go:embed transferfunds.mysql.sql
+var sql_transferfunds_my string
 
-//go:embed getoptionaldata_85737a62.postgres.sql
-var sql_getoptionaldata_85737a62_pg string
+//go:embed getoptionaldata.postgres.sql
+var sql_getoptionaldata_pg string
 
-//go:embed getoptionaldata_85737a62.mysql.sql
-var sql_getoptionaldata_85737a62_my string
+//go:embed getoptionaldata.mysql.sql
+var sql_getoptionaldata_my string
 
-//go:embed querysingleobject_29fd62d7.postgres.sql
-var sql_querysingleobject_29fd62d7_pg string
+//go:embed querysingleobject.postgres.sql
+var sql_querysingleobject_pg string
 
-//go:embed querysingleobject_29fd62d7.mysql.sql
-var sql_querysingleobject_29fd62d7_my string
+//go:embed querysingleobject.mysql.sql
+var sql_querysingleobject_my string
 
-//go:embed querybyprimarykey_dd878521.postgres.sql
-var sql_querybyprimarykey_dd878521_pg string
+//go:embed querybyprimarykey.postgres.sql
+var sql_querybyprimarykey_pg string
 
-//go:embed querybyprimarykey_dd878521.mysql.sql
-var sql_querybyprimarykey_dd878521_my string
+//go:embed querybyprimarykey.mysql.sql
+var sql_querybyprimarykey_my string
 
-//go:embed queryallobjects_6467755b.postgres.sql
-var sql_queryallobjects_6467755b_pg string
+//go:embed queryallobjects.postgres.sql
+var sql_queryallobjects_pg string
 
-//go:embed queryallobjects_6467755b.mysql.sql
-var sql_queryallobjects_6467755b_my string
+//go:embed queryallobjects.mysql.sql
+var sql_queryallobjects_my string
 
-//go:embed queryconditions_261141d0.postgres.sql
-var sql_queryconditions_261141d0_pg string
+//go:embed queryconditions.postgres.sql
+var sql_queryconditions_pg string
 
-//go:embed queryconditions_261141d0.mysql.sql
-var sql_queryconditions_261141d0_my string
+//go:embed queryconditions.mysql.sql
+var sql_queryconditions_my string
 
-//go:embed queryselectorderlimitdistinct_0c51b94e.postgres.sql
-var sql_queryselectorderlimitdistinct_0c51b94e_pg string
+//go:embed queryselectorderlimitdistinct.postgres.sql
+var sql_queryselectorderlimitdistinct_pg string
 
-//go:embed queryselectorderlimitdistinct_0c51b94e.mysql.sql
-var sql_queryselectorderlimitdistinct_0c51b94e_my string
+//go:embed queryselectorderlimitdistinct.mysql.sql
+var sql_queryselectorderlimitdistinct_my string
 
-//go:embed querygroupbyhaving_d5f5edeb.postgres.sql
-var sql_querygroupbyhaving_d5f5edeb_pg string
+//go:embed querygroupbyhaving.postgres.sql
+var sql_querygroupbyhaving_pg string
 
-//go:embed querygroupbyhaving_d5f5edeb.mysql.sql
-var sql_querygroupbyhaving_d5f5edeb_my string
+//go:embed querygroupbyhaving.mysql.sql
+var sql_querygroupbyhaving_my string
 
-//go:embed querygroupbyhavingandrows_24a49bc7.postgres.sql
-var sql_querygroupbyhavingandrows_24a49bc7_pg string
+//go:embed querygroupbyhavingandrows.postgres.sql
+var sql_querygroupbyhavingandrows_pg string
 
-//go:embed querygroupbyhavingandrows_24a49bc7.mysql.sql
-var sql_querygroupbyhavingandrows_24a49bc7_my string
+//go:embed querygroupbyhavingandrows.mysql.sql
+var sql_querygroupbyhavingandrows_my string
 
-//go:embed queryjoinsallpatterns_cbcc8c43.postgres.sql
-var sql_queryjoinsallpatterns_cbcc8c43_pg string
+//go:embed queryjoinsallpatterns.postgres.sql
+var sql_queryjoinsallpatterns_pg string
 
-//go:embed queryjoinsallpatterns_cbcc8c43.mysql.sql
-var sql_queryjoinsallpatterns_cbcc8c43_my string
+//go:embed queryjoinsallpatterns.mysql.sql
+var sql_queryjoinsallpatterns_my string
 
-//go:embed queryscanexamples_4a507105.postgres.sql
-var sql_queryscanexamples_4a507105_pg string
+//go:embed queryscanexamples.postgres.sql
+var sql_queryscanexamples_pg string
 
-//go:embed queryscanexamples_4a507105.mysql.sql
-var sql_queryscanexamples_4a507105_my string
+//go:embed queryscanexamples.mysql.sql
+var sql_queryscanexamples_my string
 
-//go:embed writetraditionalandonconflict_65685308.postgres.sql
-var sql_writetraditionalandonconflict_65685308_pg string
+//go:embed writetraditionalandonconflict.postgres.sql
+var sql_writetraditionalandonconflict_pg string
 
-//go:embed writetraditionalandonconflict_65685308.mysql.sql
-var sql_writetraditionalandonconflict_65685308_my string
+//go:embed writetraditionalandonconflict.mysql.sql
+var sql_writetraditionalandonconflict_my string
 
-//go:embed writegenericsgormg_bff5c171.postgres.sql
-var sql_writegenericsgormg_bff5c171_pg string
+//go:embed writegenericsgormg.postgres.sql
+var sql_writegenericsgormg_pg string
 
-//go:embed writegenericsgormg_bff5c171.mysql.sql
-var sql_writegenericsgormg_bff5c171_my string
+//go:embed writegenericsgormg.mysql.sql
+var sql_writegenericsgormg_my string
 
-//go:embed getdashboardsummaries_cc5a964f.postgres.sql
-var sql_getdashboardsummaries_cc5a964f_pg string
+//go:embed getdashboardsummaries.postgres.sql
+var sql_getdashboardsummaries_pg string
 
-//go:embed getdashboardsummaries_cc5a964f.mysql.sql
-var sql_getdashboardsummaries_cc5a964f_my string
+//go:embed getdashboardsummaries.mysql.sql
+var sql_getdashboardsummaries_my string
 
-//go:embed listcompanyusersandorders_d1349ede.postgres.sql
-var sql_listcompanyusersandorders_d1349ede_pg string
+//go:embed listcompanyusersandorders.postgres.sql
+var sql_listcompanyusersandorders_pg string
 
-//go:embed listcompanyusersandorders_d1349ede.mysql.sql
-var sql_listcompanyusersandorders_d1349ede_my string
+//go:embed listcompanyusersandorders.mysql.sql
+var sql_listcompanyusersandorders_my string
 
-//go:embed billing_synccompanyquota_80943f52.postgres.sql
-var sql_billing_synccompanyquota_80943f52_pg string
+//go:embed billing_synccompanyquota.postgres.sql
+var sql_billing_synccompanyquota_pg string
 
-//go:embed billing_synccompanyquota_80943f52.mysql.sql
-var sql_billing_synccompanyquota_80943f52_my string
+//go:embed billing_synccompanyquota.mysql.sql
+var sql_billing_synccompanyquota_my string
 
 var RegisteredProcedures = []gormproc.ProcedureMeta{
 	{
 		BaseName:    "processbilling",
 		Hash:        "8c5cadb1",
 		FullName:    "processbilling_8c5cadb1",
-		PostgresSQL: sql_processbilling_8c5cadb1_pg,
-		MySQLSQL:    sql_processbilling_8c5cadb1_my,
+		PostgresSQL: sql_processbilling_pg,
+		MySQLSQL:    sql_processbilling_my,
 	},
 	{
 		BaseName:    "complexformattest",
 		Hash:        "82ef5920",
 		FullName:    "complexformattest_82ef5920",
-		PostgresSQL: sql_complexformattest_82ef5920_pg,
-		MySQLSQL:    sql_complexformattest_82ef5920_my,
+		PostgresSQL: sql_complexformattest_pg,
+		MySQLSQL:    sql_complexformattest_my,
 	},
 	{
 		BaseName:    "updateuserstatus",
 		Hash:        "1b4fd0e5",
 		FullName:    "updateuserstatus_1b4fd0e5",
-		PostgresSQL: sql_updateuserstatus_1b4fd0e5_pg,
-		MySQLSQL:    sql_updateuserstatus_1b4fd0e5_my,
+		PostgresSQL: sql_updateuserstatus_pg,
+		MySQLSQL:    sql_updateuserstatus_my,
 	},
 	{
 		BaseName:    "transferfunds",
 		Hash:        "ebf51bb9",
 		FullName:    "transferfunds_ebf51bb9",
-		PostgresSQL: sql_transferfunds_ebf51bb9_pg,
-		MySQLSQL:    sql_transferfunds_ebf51bb9_my,
+		PostgresSQL: sql_transferfunds_pg,
+		MySQLSQL:    sql_transferfunds_my,
 	},
 	{
 		BaseName:    "getoptionaldata",
 		Hash:        "85737a62",
 		FullName:    "getoptionaldata_85737a62",
-		PostgresSQL: sql_getoptionaldata_85737a62_pg,
-		MySQLSQL:    sql_getoptionaldata_85737a62_my,
+		PostgresSQL: sql_getoptionaldata_pg,
+		MySQLSQL:    sql_getoptionaldata_my,
 	},
 	{
 		BaseName:    "querysingleobject",
 		Hash:        "29fd62d7",
 		FullName:    "querysingleobject_29fd62d7",
-		PostgresSQL: sql_querysingleobject_29fd62d7_pg,
-		MySQLSQL:    sql_querysingleobject_29fd62d7_my,
+		PostgresSQL: sql_querysingleobject_pg,
+		MySQLSQL:    sql_querysingleobject_my,
 	},
 	{
 		BaseName:    "querybyprimarykey",
 		Hash:        "dd878521",
 		FullName:    "querybyprimarykey_dd878521",
-		PostgresSQL: sql_querybyprimarykey_dd878521_pg,
-		MySQLSQL:    sql_querybyprimarykey_dd878521_my,
+		PostgresSQL: sql_querybyprimarykey_pg,
+		MySQLSQL:    sql_querybyprimarykey_my,
 	},
 	{
 		BaseName:    "queryallobjects",
 		Hash:        "6467755b",
 		FullName:    "queryallobjects_6467755b",
-		PostgresSQL: sql_queryallobjects_6467755b_pg,
-		MySQLSQL:    sql_queryallobjects_6467755b_my,
+		PostgresSQL: sql_queryallobjects_pg,
+		MySQLSQL:    sql_queryallobjects_my,
 	},
 	{
 		BaseName:    "queryconditions",
 		Hash:        "261141d0",
 		FullName:    "queryconditions_261141d0",
-		PostgresSQL: sql_queryconditions_261141d0_pg,
-		MySQLSQL:    sql_queryconditions_261141d0_my,
+		PostgresSQL: sql_queryconditions_pg,
+		MySQLSQL:    sql_queryconditions_my,
 	},
 	{
 		BaseName:    "queryselectorderlimitdistinct",
 		Hash:        "0c51b94e",
 		FullName:    "queryselectorderlimitdistinct_0c51b94e",
-		PostgresSQL: sql_queryselectorderlimitdistinct_0c51b94e_pg,
-		MySQLSQL:    sql_queryselectorderlimitdistinct_0c51b94e_my,
+		PostgresSQL: sql_queryselectorderlimitdistinct_pg,
+		MySQLSQL:    sql_queryselectorderlimitdistinct_my,
 	},
 	{
 		BaseName:    "querygroupbyhaving",
 		Hash:        "d5f5edeb",
 		FullName:    "querygroupbyhaving_d5f5edeb",
-		PostgresSQL: sql_querygroupbyhaving_d5f5edeb_pg,
-		MySQLSQL:    sql_querygroupbyhaving_d5f5edeb_my,
+		PostgresSQL: sql_querygroupbyhaving_pg,
+		MySQLSQL:    sql_querygroupbyhaving_my,
 	},
 	{
 		BaseName:    "querygroupbyhavingandrows",
 		Hash:        "24a49bc7",
 		FullName:    "querygroupbyhavingandrows_24a49bc7",
-		PostgresSQL: sql_querygroupbyhavingandrows_24a49bc7_pg,
-		MySQLSQL:    sql_querygroupbyhavingandrows_24a49bc7_my,
+		PostgresSQL: sql_querygroupbyhavingandrows_pg,
+		MySQLSQL:    sql_querygroupbyhavingandrows_my,
 	},
 	{
 		BaseName:    "queryjoinsallpatterns",
 		Hash:        "cbcc8c43",
 		FullName:    "queryjoinsallpatterns_cbcc8c43",
-		PostgresSQL: sql_queryjoinsallpatterns_cbcc8c43_pg,
-		MySQLSQL:    sql_queryjoinsallpatterns_cbcc8c43_my,
+		PostgresSQL: sql_queryjoinsallpatterns_pg,
+		MySQLSQL:    sql_queryjoinsallpatterns_my,
 	},
 	{
 		BaseName:    "queryscanexamples",
 		Hash:        "4a507105",
 		FullName:    "queryscanexamples_4a507105",
-		PostgresSQL: sql_queryscanexamples_4a507105_pg,
-		MySQLSQL:    sql_queryscanexamples_4a507105_my,
+		PostgresSQL: sql_queryscanexamples_pg,
+		MySQLSQL:    sql_queryscanexamples_my,
 	},
 	{
 		BaseName:    "writetraditionalandonconflict",
 		Hash:        "65685308",
 		FullName:    "writetraditionalandonconflict_65685308",
-		PostgresSQL: sql_writetraditionalandonconflict_65685308_pg,
-		MySQLSQL:    sql_writetraditionalandonconflict_65685308_my,
+		PostgresSQL: sql_writetraditionalandonconflict_pg,
+		MySQLSQL:    sql_writetraditionalandonconflict_my,
 	},
 	{
 		BaseName:    "writegenericsgormg",
 		Hash:        "bff5c171",
 		FullName:    "writegenericsgormg_bff5c171",
-		PostgresSQL: sql_writegenericsgormg_bff5c171_pg,
-		MySQLSQL:    sql_writegenericsgormg_bff5c171_my,
+		PostgresSQL: sql_writegenericsgormg_pg,
+		MySQLSQL:    sql_writegenericsgormg_my,
 	},
 	{
 		BaseName:    "getdashboardsummaries",
 		Hash:        "cc5a964f",
 		FullName:    "getdashboardsummaries_cc5a964f",
-		PostgresSQL: sql_getdashboardsummaries_cc5a964f_pg,
-		MySQLSQL:    sql_getdashboardsummaries_cc5a964f_my,
+		PostgresSQL: sql_getdashboardsummaries_pg,
+		MySQLSQL:    sql_getdashboardsummaries_my,
 	},
 	{
 		BaseName:    "listcompanyusersandorders",
 		Hash:        "d1349ede",
 		FullName:    "listcompanyusersandorders_d1349ede",
-		PostgresSQL: sql_listcompanyusersandorders_d1349ede_pg,
-		MySQLSQL:    sql_listcompanyusersandorders_d1349ede_my,
+		PostgresSQL: sql_listcompanyusersandorders_pg,
+		MySQLSQL:    sql_listcompanyusersandorders_my,
 	},
 	{
 		Schema:      "billing",
 		BaseName:    "synccompanyquota",
 		Hash:        "80943f52",
 		FullName:    "billing.synccompanyquota_80943f52",
-		PostgresSQL: sql_billing_synccompanyquota_80943f52_pg,
-		MySQLSQL:    sql_billing_synccompanyquota_80943f52_my,
+		PostgresSQL: sql_billing_synccompanyquota_pg,
+		MySQLSQL:    sql_billing_synccompanyquota_my,
 	},
 }

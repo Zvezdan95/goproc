@@ -71,7 +71,7 @@ _ = s.db.Take(&user).Error
 _ = s.db.Last(&user).Error
 ```
 
-**Generated MySQL** (excerpt from [`querysingleobject_29fd62d7.mysql.sql`](../example/gen/querysingleobject_29fd62d7.mysql.sql)):
+**Generated MySQL** (excerpt from [`querysingleobject.mysql.sql`](../example/gen/querysingleobject.mysql.sql)):
 
 ```sql
 SELECT id, name, age, role, company_id, updated_at, deleted_at
@@ -87,7 +87,7 @@ IF v_result_RowsAffected = 0 THEN
 END IF;
 ```
 
-**Generated PostgreSQL** (excerpt from [`querysingleobject_29fd62d7.postgres.sql`](../example/gen/querysingleobject_29fd62d7.postgres.sql)):
+**Generated PostgreSQL** (excerpt from [`querysingleobject.postgres.sql`](../example/gen/querysingleobject.postgres.sql)):
 
 ```sql
 DECLARE
@@ -200,7 +200,7 @@ s.db.Model(&QueryUser{}).Distinct("name").Count(&distinctNameCnt)
 s.db.Model(&QueryUser{}).Distinct("name", "age").Count(&distinctPairCnt)
 ```
 
-Dialect-specific details handled automatically (from [`queryselectorderlimitdistinct_412d8675.mysql.sql`](../example/gen/queryselectorderlimitdistinct_412d8675.mysql.sql) and [`.postgres.sql`](../example/gen/queryselectorderlimitdistinct_412d8675.postgres.sql)):
+Dialect-specific details handled automatically (from [`queryselectorderlimitdistinct.mysql.sql`](../example/gen/queryselectorderlimitdistinct.mysql.sql) and [`.postgres.sql`](../example/gen/queryselectorderlimitdistinct.postgres.sql)):
 
 - **`Offset` without `Limit`**: MySQL requires a `LIMIT` when `OFFSET` is present, so `gormproc` emits `LIMIT 18446744073709551615 OFFSET 3` on MySQL and `OFFSET 3` on PostgreSQL.
 - **Multi-column `Distinct(...).Count(...)`**: Emits `COUNT(DISTINCT name, age)` on MySQL and `COUNT(DISTINCT (name, age))` on PostgreSQL.
@@ -322,7 +322,7 @@ for rows.Next() {
 }
 ```
 
-**Generated MySQL** ([`querygroupbyhavingandrows_24a49bc7.mysql.sql`](../example/gen/querygroupbyhavingandrows_24a49bc7.mysql.sql)):
+**Generated MySQL** ([`querygroupbyhavingandrows.mysql.sql`](../example/gen/querygroupbyhavingandrows.mysql.sql)):
 
 ```sql
 DECLARE v_done_rows BOOLEAN DEFAULT FALSE;
@@ -341,7 +341,7 @@ END LOOP cur_rows_loop;
 CLOSE cur_rows;
 ```
 
-**Generated PostgreSQL** ([`querygroupbyhavingandrows_24a49bc7.postgres.sql`](../example/gen/querygroupbyhavingandrows_24a49bc7.postgres.sql)):
+**Generated PostgreSQL** ([`querygroupbyhavingandrows.postgres.sql`](../example/gen/querygroupbyhavingandrows.postgres.sql)):
 
 ```sql
 FOR v_rec_rows IN SELECT date(created_at) as date, sum(amount) as total FROM orders GROUP BY date(created_at) HAVING sum(amount) > 100 LOOP

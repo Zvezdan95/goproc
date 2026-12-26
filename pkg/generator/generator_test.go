@@ -306,8 +306,8 @@ func InOutProc(ctx context.Context, id int64, countOut *int64, readOnlyNote *str
 		// Mode A + Schema + CustomSQLName:
 		`gormproc.ScanMultiRow(p.db.WithContext(ctx).Raw("SELECT * FROM billing.fetchaccountpair_1111aaaa(?)", id), &result1, &result2)`,
 		`p.db.WithContext(ctx).Raw("CALL billing.fetchaccountpair_1111aaaa(?)", id).Rows()`,
-		`//go:embed billing_fetchaccountpair_1111aaaa.postgres.sql`,
-		`//go:embed billing_fetchaccountpair_1111aaaa.mysql.sql`,
+		`//go:embed billing_fetchaccountpair.postgres.sql`,
+		`//go:embed billing_fetchaccountpair.mysql.sql`,
 		`Schema:      "billing",`,
 		`BaseName:    "fetchaccountpair",`,
 		`FullName:    "billing.fetchaccountpair_1111aaaa",`,

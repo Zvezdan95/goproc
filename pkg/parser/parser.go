@@ -101,16 +101,16 @@ func (p *Procedure) SQLFullName(hash string) string {
 	return withHash
 }
 
-// SQLFileBase returns the disk/embed file stem (`<schema>_<basename>_<hash>` when Schema != "", else `<basename>_<hash>`).
-func (p *Procedure) SQLFileBase(hash string) string {
+// SQLFileBase returns the stable, hash-free disk/embed file stem (`<schema>_<basename>` when Schema != "", else `<basename>`).
+func (p *Procedure) SQLFileBase() string {
 	if p == nil {
 		return ""
 	}
-	withHash := fmt.Sprintf("%s_%s", p.SQLBaseName(), hash)
+	base := p.SQLBaseName()
 	if p.Schema != "" {
-		return strings.ToLower(p.Schema) + "_" + withHash
+		return strings.ToLower(p.Schema) + "_" + base
 	}
-	return withHash
+	return base
 }
 
 // EffectiveFunc returns the recursively inlined FuncDecl if available, or the raw FuncDecl.

@@ -46,11 +46,11 @@ You can control the SQL schema and base procedure name with the `//gorm:procedur
 
 | Annotation (on Go func `SyncCompanyQuotaInOut`) | `-schema` Flag | SQL Full Name (`ProcedureMeta.FullName`) | Embedded SQL File Stem | Generated Go Interface Method |
 | :--- | :--- | :--- | :--- | :--- |
-| `//gorm:procedure` | `""` | `synccompanyquotainout_<hash>` | `synccompanyquotainout_<hash>.{mysql,postgres}.sql` | `SyncCompanyQuotaInOut(...)` |
-| `//gorm:procedure` | `billing` | `billing.synccompanyquotainout_<hash>` | `billing_synccompanyquotainout_<hash>.{mysql,postgres}.sql` | `SyncCompanyQuotaInOut(...)` |
-| `//gorm:procedure billing.` | *(any)* | `billing.synccompanyquotainout_<hash>` | `billing_synccompanyquotainout_<hash>.{mysql,postgres}.sql` | `SyncCompanyQuotaInOut(...)` |
-| `//gorm:procedure billing.SyncCompanyQuota` | *(any)* | `billing.synccompanyquota_<hash>` | `billing_synccompanyquota_<hash>.{mysql,postgres}.sql` | `SyncCompanyQuotaInOut(...)` |
-| `//gorm:procedure SyncCompanyQuota` | `""` | `synccompanyquota_<hash>` | `synccompanyquota_<hash>.{mysql,postgres}.sql` | `SyncCompanyQuotaInOut(...)` |
+| `//gorm:procedure` | `""` | `synccompanyquotainout_<hash>` | `synccompanyquotainout.{mysql,postgres}.sql` | `SyncCompanyQuotaInOut(...)` |
+| `//gorm:procedure` | `billing` | `billing.synccompanyquotainout_<hash>` | `billing_synccompanyquotainout.{mysql,postgres}.sql` | `SyncCompanyQuotaInOut(...)` |
+| `//gorm:procedure billing.` | *(any)* | `billing.synccompanyquotainout_<hash>` | `billing_synccompanyquotainout.{mysql,postgres}.sql` | `SyncCompanyQuotaInOut(...)` |
+| `//gorm:procedure billing.SyncCompanyQuota` | *(any)* | `billing.synccompanyquota_<hash>` | `billing_synccompanyquota.{mysql,postgres}.sql` | `SyncCompanyQuotaInOut(...)` |
+| `//gorm:procedure SyncCompanyQuota` | `""` | `synccompanyquota_<hash>` | `synccompanyquota.{mysql,postgres}.sql` | `SyncCompanyQuotaInOut(...)` |
 
 Notice that renaming the SQL procedure via `//gorm:procedure billing.SyncCompanyQuota` does **not** rename the Go method on the generated `Procedures` interface (`SyncCompanyQuotaInOut`).
 
